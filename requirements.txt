@@ -1,0 +1,9 @@
+
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg[binary]
+google-genai
+jinja2
+python-multipart
+itsdangerous
