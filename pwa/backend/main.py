@@ -1,0 +1,1020 @@
+
+"""
+DIKA JOURNAL PWA
+FastAPI Backend
+Version: 1.0.0
+
+Menghubungkan:
+- Frontend PWA
+- Neon PostgreSQL
+- Authentication
+- Gemini AI
+- Journal Management
+- Statistics
+- CSV Export
+- AI History
+
+Database menggunakan tabel yang sudah ada.
+Tidak menjalankan migrasi atau create_all().
+"""
+
+import csv
+import io
+import logging
+
+from datetime import date, datetime, timezone
+from typing import Optional
+
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    status,
+    Query
+)
+
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+from fastapi.responses import StreamingResponse
+
+from pydantic import BaseModel, Field
+
+from sqlalchemy import select, desc, func
+from sqlalchemy.orm import Session
+
+from .database import get_db, test_connection
+from .models import Journal, AIHistory
+from .auth import (
+    verify_password,
+    create_access_token,
+    verify_access_token,
+    validate_auth_config
+)
+
+from . import ai
+
+
+# ============================================================
+# APPLICATION CONFIGURATION
+# ============================================================
+
+APP_NAME = "DIKA JOURNAL PWA"
+APP_VERSION = "1.0.0"
+
+logging.basicConfig(level=logging.INFO)
+
+logger = logging.getLogger("dika_journal")
+
+app = FastAPI(
+    title=APP_NAME,
+    description="Personal Journal API with Gemini AI",
+    version=APP_VERSION
+)
+
+
+# ============================================================
+# CORS CONFIGURATION
+# ============================================================
+
+# Untuk pengembangan lokal, daftar origin dapat diatur
+# melalui environment variable.
+# Contoh:
+# CORS_ORIGINS=http://localhost:8000,https://example.com
+
+import os
+
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:8000,http://127.0.0.1:8000"
+    ).split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"]
+)
+
+
+# ============================================================
+# AUTHENTICATION
+# ============================================================
+
+security = HTTPBearer(auto_error=False)
+
+
+def require_auth(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        security
+    )
+):
+    """
+    Memeriksa bearer token pada setiap endpoint terlindungi.
+    """
+
+    if credentials is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Silakan login terlebih dahulu.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    payload = verify_access_token(
+        credentials.credentials
+    )
+
+    if payload is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token tidak valid atau sudah kedaluwarsa.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    return payload
+
+
+# ============================================================
+# PYDANTIC SCHEMAS
+# ============================================================
+
+class LoginRequest(BaseModel):
+
+    password: str = Field(
+        min_length=1,
+        max_length=500
+    )
+
+
+class JournalCreate(BaseModel):
+
+    title: str = Field(
+        min_length=1,
+        max_length=250
+    )
+
+    content: str = Field(
+        min_length=1
+    )
+
+    category: Optional[str] = "Pribadi"
+
+    mood: Optional[str] = "😊"
+
+    tags: Optional[str] = ""
+
+    journal_date: date = Field(
+        default_factory=date.today
+    )
+
+
+class JournalUpdate(BaseModel):
+
+    title: str = Field(
+        min_length=1,
+        max_length=250
+    )
+
+    content: str = Field(
+        min_length=1
+    )
+
+    category: Optional[str] = "Pribadi"
+
+    mood: Optional[str] = "😊"
+
+    tags: Optional[str] = ""
+
+    journal_date: date
+
+
+class AIAnalysisRequest(BaseModel):
+
+    analysis_type: str = "Analisis keseluruhan"
+
+    additional: str = ""
+
+    selected_model: str = "AUTO"
+
+
+class AIQuestionRequest(BaseModel):
+
+    question: str = Field(
+        min_length=1,
+        max_length=10000
+    )
+
+    selected_model: str = "AUTO"
+
+
+# ============================================================
+# SERIALIZATION
+# ============================================================
+
+def serialize_journal(item):
+
+    return {
+        "id": item.id,
+        "title": item.title,
+        "content": item.content,
+        "category": item.category,
+        "mood": item.mood,
+        "tags": item.tags,
+        "journal_date": (
+            item.journal_date.isoformat()
+            if item.journal_date else None
+        ),
+        "created_at": (
+            item.created_at.isoformat()
+            if item.created_at else None
+        ),
+        "updated_at": (
+            item.updated_at.isoformat()
+            if item.updated_at else None
+        )
+    }
+
+
+def serialize_ai_history(item):
+
+    return {
+        "id": item.id,
+        "question": item.question,
+        "answer": item.answer,
+        "model": item.model,
+        "mode": item.mode,
+        "created_at": (
+            item.created_at.isoformat()
+            if item.created_at else None
+        )
+    }
+
+
+def get_journal_context(db: Session):
+
+    statement = (
+        select(Journal)
+        .order_by(
+            desc(Journal.journal_date),
+            desc(Journal.id)
+        )
+        .limit(50)
+    )
+
+    entries = db.execute(
+        statement
+    ).scalars().all()
+
+    return [
+        {
+            "id": item.id,
+            "title": item.title,
+            "content": item.content,
+            "category": item.category,
+            "mood": item.mood,
+            "tags": item.tags,
+            "journal_date": item.journal_date
+        }
+        for item in entries
+    ]
+
+
+# ============================================================
+# ROOT
+# ============================================================
+
+@app.get("/")
+def root():
+
+    return {
+        "application": APP_NAME,
+        "version": APP_VERSION,
+        "status": "running",
+        "message": "DIKA JOURNAL API is ready."
+    }
+
+
+# ============================================================
+# HEALTH CHECK
+# ============================================================
+
+@app.get("/health")
+def health_check():
+
+    database = test_connection()
+
+    return {
+        "application": APP_NAME,
+        "status": (
+            "healthy"
+            if database["success"]
+            else "degraded"
+        ),
+        "database": database,
+        "ai": ai.ai_health()
+    }
+
+
+# ============================================================
+# AUTHENTICATION ENDPOINTS
+# ============================================================
+
+@app.post("/api/auth/login")
+def login(data: LoginRequest):
+
+    try:
+        validate_auth_config()
+
+    except RuntimeError as error:
+
+        logger.error("Authentication configuration error")
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(error)
+        )
+
+    if not verify_password(data.password):
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password salah."
+        )
+
+    return create_access_token()
+
+
+@app.get("/api/auth/me")
+def current_user(
+    payload: dict = Depends(require_auth)
+):
+
+    return {
+        "authenticated": True,
+        "issued_at": payload["iat"],
+        "expires_at": payload["exp"]
+    }
+
+
+# ============================================================
+# JOURNAL: LIST
+# ============================================================
+
+@app.get("/api/journals")
+def list_journals(
+    search: Optional[str] = Query(
+        default=None,
+        max_length=200
+    ),
+    category: Optional[str] = None,
+    limit: int = Query(
+        default=100,
+        ge=1,
+        le=500
+    ),
+    offset: int = Query(
+        default=0,
+        ge=0
+    ),
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    statement = select(Journal)
+
+    if search:
+
+        pattern = f"%{search.strip()}%"
+
+        statement = statement.where(
+            Journal.title.ilike(pattern)
+            | Journal.content.ilike(pattern)
+            | Journal.category.ilike(pattern)
+            | Journal.tags.ilike(pattern)
+        )
+
+    if category:
+
+        statement = statement.where(
+            Journal.category == category
+        )
+
+    statement = (
+        statement
+        .order_by(
+            desc(Journal.journal_date),
+            desc(Journal.id)
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+
+    items = db.execute(
+        statement
+    ).scalars().all()
+
+    return {
+        "total_returned": len(items),
+        "limit": limit,
+        "offset": offset,
+        "journals": [
+            serialize_journal(item)
+            for item in items
+        ]
+    }
+
+
+# ============================================================
+# JOURNAL: GET DETAIL
+# ============================================================
+
+@app.get("/api/journals/{journal_id}")
+def get_journal(
+    journal_id: int,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    item = db.get(
+        Journal,
+        journal_id
+    )
+
+    if item is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Jurnal tidak ditemukan."
+        )
+
+    return serialize_journal(item)
+
+
+# ============================================================
+# JOURNAL: CREATE
+# ============================================================
+
+@app.post("/api/journals")
+def create_journal(
+    data: JournalCreate,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    item = Journal(
+        title=data.title.strip(),
+        content=data.content.strip(),
+        category=data.category,
+        mood=data.mood,
+        tags=data.tags,
+        journal_date=data.journal_date,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc)
+    )
+
+    if not item.title or not item.content:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Judul dan isi jurnal wajib diisi."
+        )
+
+    try:
+
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+
+        return {
+            "success": True,
+            "message": "Jurnal berhasil disimpan.",
+            "journal": serialize_journal(item)
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        logger.exception("Journal creation failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Gagal menyimpan jurnal."
+        )
+
+
+# ============================================================
+# JOURNAL: UPDATE
+# ============================================================
+
+@app.put("/api/journals/{journal_id}")
+def update_journal(
+    journal_id: int,
+    data: JournalUpdate,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    item = db.get(
+        Journal,
+        journal_id
+    )
+
+    if item is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Jurnal tidak ditemukan."
+        )
+
+    item.title = data.title.strip()
+    item.content = data.content.strip()
+    item.category = data.category
+    item.mood = data.mood
+    item.tags = data.tags
+    item.journal_date = data.journal_date
+    item.updated_at = datetime.now(timezone.utc)
+
+    if not item.title or not item.content:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Judul dan isi jurnal wajib diisi."
+        )
+
+    try:
+
+        db.commit()
+        db.refresh(item)
+
+        return {
+            "success": True,
+            "message": "Jurnal berhasil diperbarui.",
+            "journal": serialize_journal(item)
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        logger.exception("Journal update failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Gagal memperbarui jurnal."
+        )
+
+
+# ============================================================
+# JOURNAL: DELETE
+# ============================================================
+
+@app.delete("/api/journals/{journal_id}")
+def delete_journal(
+    journal_id: int,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    item = db.get(
+        Journal,
+        journal_id
+    )
+
+    if item is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Jurnal tidak ditemukan."
+        )
+
+    try:
+
+        db.delete(item)
+        db.commit()
+
+        return {
+            "success": True,
+            "message": "Jurnal berhasil dihapus."
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        logger.exception("Journal deletion failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Gagal menghapus jurnal."
+        )
+
+
+# ============================================================
+# JOURNAL CATEGORIES
+# ============================================================
+
+@app.get("/api/categories")
+def get_categories(
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    statement = (
+        select(Journal.category)
+        .where(Journal.category.is_not(None))
+        .distinct()
+        .order_by(Journal.category)
+    )
+
+    categories = db.execute(
+        statement
+    ).scalars().all()
+
+    return {
+        "categories": categories
+    }
+
+
+# ============================================================
+# STATISTICS
+# ============================================================
+
+@app.get("/api/statistics")
+def get_statistics(
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    total = db.scalar(
+        select(func.count(Journal.id))
+    ) or 0
+
+    today_total = db.scalar(
+        select(func.count(Journal.id))
+        .where(
+            Journal.journal_date == date.today()
+        )
+    ) or 0
+
+    category_rows = db.execute(
+        select(
+            Journal.category,
+            func.count(Journal.id)
+        )
+        .group_by(Journal.category)
+    ).all()
+
+    mood_rows = db.execute(
+        select(
+            Journal.mood,
+            func.count(Journal.id)
+        )
+        .group_by(Journal.mood)
+    ).all()
+
+    daily_rows = db.execute(
+        select(
+            Journal.journal_date,
+            func.count(Journal.id)
+        )
+        .group_by(Journal.journal_date)
+        .order_by(Journal.journal_date)
+    ).all()
+
+    return {
+        "total_journals": total,
+        "today_journals": today_total,
+        "categories": [
+            {
+                "name": name or "Lainnya",
+                "count": count
+            }
+            for name, count in category_rows
+        ],
+        "moods": [
+            {
+                "name": name or "Tidak diketahui",
+                "count": count
+            }
+            for name, count in mood_rows
+        ],
+        "daily_activity": [
+            {
+                "date": (
+                    journal_date.isoformat()
+                    if journal_date else None
+                ),
+                "count": count
+            }
+            for journal_date, count in daily_rows
+        ]
+    }
+
+
+# ============================================================
+# AI: MODEL LIST
+# ============================================================
+
+@app.get("/api/ai/models")
+def get_ai_models(
+    force: bool = False,
+    _: dict = Depends(require_auth)
+):
+
+    try:
+
+        return ai.get_model_information(
+            force=force
+        )
+
+    except Exception:
+
+        logger.exception("Gemini model discovery failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Gagal mengambil daftar model Gemini."
+        )
+
+
+# ============================================================
+# AI: SAVE HISTORY
+# ============================================================
+
+def save_ai_result(
+    db: Session,
+    question: str,
+    result: dict
+):
+
+    history = AIHistory(
+        question=question[:10000],
+        answer=result["answer"],
+        model=result["model"],
+        mode=result["mode"],
+        created_at=datetime.now(timezone.utc)
+    )
+
+    db.add(history)
+    db.commit()
+    db.refresh(history)
+
+    return history
+
+
+# ============================================================
+# AI: ANALYSIS
+# ============================================================
+
+@app.post("/api/ai/analyze")
+def analyze_journals(
+    data: AIAnalysisRequest,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    entries = get_journal_context(db)
+
+    if not entries:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Belum ada jurnal untuk dianalisis."
+        )
+
+    try:
+
+        result = ai.analyze_journals(
+            entries=entries,
+            analysis_type=data.analysis_type,
+            additional=data.additional,
+            selected_model=data.selected_model
+        )
+
+        history = save_ai_result(
+            db,
+            (
+                f"Analisis jurnal: {data.analysis_type}\n"
+                f"{data.additional}"
+            ),
+            result
+        )
+
+        return {
+            "success": True,
+            "answer": result["answer"],
+            "model": result["model"],
+            "mode": result["mode"],
+            "attempts": result["attempts"],
+            "history_id": history.id
+        }
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception:
+
+        db.rollback()
+
+        logger.exception("Journal AI analysis failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Analisis Gemini gagal. Silakan coba lagi."
+        )
+
+
+# ============================================================
+# AI: ASK JOURNAL
+# ============================================================
+
+@app.post("/api/ai/chat")
+def ask_journals(
+    data: AIQuestionRequest,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    entries = get_journal_context(db)
+
+    if not entries:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Belum ada jurnal untuk ditanyakan."
+        )
+
+    try:
+
+        result = ai.ask_journals(
+            entries=entries,
+            question=data.question,
+            selected_model=data.selected_model
+        )
+
+        history = save_ai_result(
+            db,
+            data.question,
+            result
+        )
+
+        return {
+            "success": True,
+            "answer": result["answer"],
+            "model": result["model"],
+            "mode": result["mode"],
+            "attempts": result["attempts"],
+            "history_id": history.id
+        }
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception:
+
+        db.rollback()
+
+        logger.exception("Journal AI question failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini gagal menjawab. Silakan coba lagi."
+        )
+
+
+# ============================================================
+# AI HISTORY
+# ============================================================
+
+@app.get("/api/ai/history")
+def get_ai_history(
+    limit: int = Query(
+        default=100,
+        ge=1,
+        le=200
+    ),
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    statement = (
+        select(AIHistory)
+        .order_by(desc(AIHistory.id))
+        .limit(limit)
+    )
+
+    histories = db.execute(
+        statement
+    ).scalars().all()
+
+    return {
+        "total_returned": len(histories),
+        "histories": [
+            serialize_ai_history(item)
+            for item in histories
+        ]
+    }
+
+
+# ============================================================
+# CSV EXPORT
+# ============================================================
+
+@app.get("/api/export/csv")
+def export_csv(
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    entries = db.execute(
+        select(Journal).order_by(
+            desc(Journal.journal_date),
+            desc(Journal.id)
+        )
+    ).scalars().all()
+
+    output = io.StringIO()
+
+    writer = csv.writer(output)
+
+    writer.writerow([
+        "Tanggal",
+        "Judul",
+        "Isi",
+        "Kategori",
+        "Suasana Hati",
+        "Tag"
+    ])
+
+    for item in entries:
+
+        writer.writerow([
+            item.journal_date.isoformat()
+            if item.journal_date else "",
+            item.title or "",
+            item.content or "",
+            item.category or "",
+            item.mood or "",
+            item.tags or ""
+        ])
+
+    content = "\ufeff" + output.getvalue()
+
+    output.close()
+
+    return StreamingResponse(
+        iter([content]),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition":
+            'attachment; filename="dika_journal.csv"'
+        }
+    )
+
+
+# ============================================================
+# STARTUP VALIDATION
+# ============================================================
+
+@app.on_event("startup")
+def startup_event():
+
+    logger.info(
+        "%s version %s starting",
+        APP_NAME,
+        APP_VERSION
+    )
+
+    # Tidak membuat atau mengubah tabel database.
+    logger.info(
+        "Database schema will not be modified."
+    )
+
+
+# ============================================================
+# SHUTDOWN
+# ============================================================
+
+@app.on_event("shutdown")
+def shutdown_event():
+
+    logger.info(
+        "%s shutting down",
+        APP_NAME
+    )
