@@ -16,7 +16,8 @@ from google import genai
 
 
 # ============================================================
-# DIKA JOURNAL v3 - MULTI MODEL AI
+# DIKA JOURNAL v3.1
+# STABLE DATABASE SESSION + GEMINI MULTI MODEL
 # ============================================================
 
 st.set_page_config(
@@ -27,7 +28,7 @@ st.set_page_config(
 )
 
 APP_NAME = "DIKA JOURNAL"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 
 Base = declarative_base()
 
@@ -55,8 +56,6 @@ DEFAULT_MODEL = config(
     "gemini-3.5-flash-lite"
 )
 
-# Model pilihan manual tambahan.
-# Model yang tidak tersedia akan diabaikan.
 PREFERRED_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
@@ -65,12 +64,12 @@ PREFERRED_MODELS = [
     "gemini-3.6-flash",
     "gemini-3-flash",
     "gemini-helium",
-    "gemini-2.5-flash-lite"
+    "gemini-2.5-flash-lite",
 ]
 
 
 # ============================================================
-# DATABASE
+# DATABASE MODELS
 # ============================================================
 
 class Journal(Base):
@@ -83,10 +82,12 @@ class Journal(Base):
     mood = Column(String(100), default="😊")
     tags = Column(Text, default="")
     journal_date = Column(Date, default=date.today)
+
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
+
     updated_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -102,31 +103,48 @@ class AIHistory(Base):
     answer = Column(Text, nullable=False)
     model = Column(String(150), default="")
     mode = Column(String(50), default="Automatic")
+
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
 
 
-@st.cache_resource
-def get_engine(url):
+# ============================================================
+# DATABASE CONNECTION
+# ============================================================
+
+def normalize_database_url(url):
+    if not url:
+        return url
+
     if url.startswith("postgres://"):
-        url = url.replace(
+        return url.replace(
             "postgres://",
             "postgresql+psycopg://",
             1
         )
-    elif url.startswith("postgresql://"):
-        url = url.replace(
+
+    if url.startswith("postgresql://"):
+        return url.replace(
             "postgresql://",
             "postgresql+psycopg://",
             1
         )
 
+    return url
+
+
+@st.cache_resource
+def get_engine(url):
+    normalized_url = normalize_database_url(url)
+
     return create_engine(
-        url,
+        normalized_url,
         pool_pre_ping=True,
         pool_recycle=300,
+        pool_size=3,
+        max_overflow=2,
         connect_args={"connect_timeout": 15}
     )
 
@@ -134,32 +152,48 @@ def get_engine(url):
 @st.cache_resource
 def get_session_factory(url):
     engine = get_engine(url)
+
     Base.metadata.create_all(bind=engine)
 
     return sessionmaker(
         bind=engine,
         autoflush=False,
-        autocommit=False
+        autocommit=False,
+        expire_on_commit=False
     )
 
 
 @contextmanager
 def db_session():
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL belum dikonfigurasi."
+        )
+
     factory = get_session_factory(DATABASE_URL)
     db = factory()
 
     try:
         yield db
         db.commit()
+
     except Exception:
         db.rollback()
         raise
+
     finally:
         db.close()
 
 
+def rows_as_dicts(result):
+    return [
+        dict(row)
+        for row in result.mappings().all()
+    ]
+
+
 # ============================================================
-# GEMINI CLIENT
+# GEMINI CLIENT AND MODEL DISCOVERY
 # ============================================================
 
 @st.cache_resource
@@ -176,55 +210,30 @@ def normalize_model_name(name):
     return name
 
 
-def discover_models(force=False):
-    """
-    Mengambil daftar model langsung dari Gemini API.
-    Hanya model yang mendukung generateContent yang digunakan.
-    """
-
-    if not GEMINI_API_KEY:
-        return []
-
-    if force:
-        st.cache_data.clear()
-
-    return _discover_models_cached(GEMINI_API_KEY)
-
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def _discover_models_cached(api_key):
     client = get_gemini_client(api_key)
+
     available = []
 
-    try:
-        for model in client.models.list():
-            name = normalize_model_name(
-                getattr(model, "name", "")
-            )
+    for model in client.models.list():
 
-            actions = (
-                getattr(model, "supported_actions", None)
-                or []
-            )
-
-            if not name:
-                continue
-
-            if "generateContent" not in actions:
-                continue
-
-            available.append(name)
-
-    except Exception as error:
-        raise RuntimeError(
-            f"Gagal mengambil daftar model Gemini: {error}"
+        name = normalize_model_name(
+            getattr(model, "name", "")
         )
 
-    # Prioritaskan model dari daftar pilihan pengguna.
+        actions = (
+            getattr(model, "supported_actions", None)
+            or []
+        )
+
+        if name and "generateContent" in actions:
+            available.append(name)
+
     ordered = []
 
     for preferred in PREFERRED_MODELS:
-        if preferred in available:
+        if preferred in available and preferred not in ordered:
             ordered.append(preferred)
 
     for model in sorted(available):
@@ -234,15 +243,21 @@ def _discover_models_cached(api_key):
     return ordered
 
 
+def discover_models(force=False):
+    if not GEMINI_API_KEY:
+        return []
+
+    if force:
+        _discover_models_cached.clear()
+
+    return _discover_models_cached(GEMINI_API_KEY)
+
+
 # ============================================================
 # AUTOMATIC MODEL FALLBACK
 # ============================================================
 
 def classify_api_error(error):
-    """
-    Menentukan apakah error bersifat sementara,
-    error model, atau error konfigurasi.
-    """
 
     message = str(error).lower()
 
@@ -259,6 +274,17 @@ def classify_api_error(error):
 
     if any(x in message for x in permanent_patterns):
         return "permanent"
+
+    model_patterns = [
+        "404",
+        "not found",
+        "unsupported",
+        "not supported",
+        "invalid model"
+    ]
+
+    if any(x in message for x in model_patterns):
+        return "model"
 
     temporary_patterns = [
         "429",
@@ -279,34 +305,13 @@ def classify_api_error(error):
     if any(x in message for x in temporary_patterns):
         return "temporary"
 
-    # Model tidak ditemukan atau tidak tersedia.
-    model_patterns = [
-        "404",
-        "not found",
-        "unsupported",
-        "not supported",
-        "invalid model"
-    ]
-
-    if any(x in message for x in model_patterns):
-        return "model"
-
     return "unknown"
 
 
 def generate_with_fallback(
     prompt,
-    selected_model="AUTO",
-    show_progress=True
+    selected_model="AUTO"
 ):
-    """
-    AUTO:
-      Mencoba model berdasarkan prioritas.
-      Jika model gagal, mencoba model berikutnya.
-
-    MANUAL:
-      Menggunakan model yang dipilih pengguna saja.
-    """
 
     if not GEMINI_API_KEY:
         raise RuntimeError(
@@ -317,20 +322,21 @@ def generate_with_fallback(
 
     if not models:
         raise RuntimeError(
-            "Tidak ditemukan model Gemini yang mendukung "
-            "generateContent pada API key ini."
+            "Tidak ditemukan model Gemini yang mendukung generateContent."
         )
 
     if selected_model == "AUTO":
-        candidates = list(models)
+        candidates = models
         mode = "Automatic"
+
     else:
-        selected_model = normalize_model_name(selected_model)
+        selected_model = normalize_model_name(
+            selected_model
+        )
 
         if selected_model not in models:
             raise RuntimeError(
-                f"Model {selected_model} tidak tersedia "
-                "atau tidak mendukung generateContent."
+                f"Model {selected_model} tidak tersedia atau tidak didukung."
             )
 
         candidates = [selected_model]
@@ -340,13 +346,11 @@ def generate_with_fallback(
 
     failures = []
 
-    for index, model in enumerate(candidates):
+    for index, model in enumerate(candidates, start=1):
 
-        if show_progress:
-            st.caption(
-                f"Mencoba model {index + 1}/{len(candidates)}: "
-                f"`{model}`"
-            )
+        st.caption(
+            f"Mencoba model {index}/{len(candidates)}: `{model}`"
+        )
 
         try:
             response = client.models.generate_content(
@@ -365,11 +369,12 @@ def generate_with_fallback(
                 "answer": answer,
                 "model": model,
                 "mode": mode,
-                "attempts": index + 1,
+                "attempts": index,
                 "failures": failures
             }
 
         except Exception as error:
+
             error_type = classify_api_error(error)
 
             failures.append({
@@ -380,8 +385,7 @@ def generate_with_fallback(
 
             if error_type == "permanent":
                 raise RuntimeError(
-                    "Kesalahan autentikasi atau konfigurasi "
-                    f"Gemini: {error}"
+                    f"Kesalahan autentikasi/konfigurasi Gemini: {error}"
                 )
 
             if mode == "Manual":
@@ -389,14 +393,9 @@ def generate_with_fallback(
                     f"Model {model} gagal: {error}"
                 )
 
-            # AUTO: lanjut ke model berikutnya.
-            continue
-
     details = "\n".join(
-        [
-            f"- {item['model']}: {item['message']}"
-            for item in failures
-        ]
+        f"- {item['model']}: {item['message']}"
+        for item in failures
     )
 
     raise RuntimeError(
@@ -410,6 +409,7 @@ def generate_with_fallback(
 # ============================================================
 
 def model_selector(key):
+
     st.subheader("🤖 Mesin AI")
 
     mode = st.radio(
@@ -423,7 +423,9 @@ def model_selector(key):
         models = discover_models()
 
     except Exception as error:
-        st.error(str(error))
+        st.error(
+            f"Gagal mengambil daftar model Gemini: {error}"
+        )
         return None
 
     if not models:
@@ -438,28 +440,39 @@ def model_selector(key):
 
     if mode == "Otomatis":
         st.info(
-            "Sistem akan mencoba model secara berurutan. "
-            "Jika gagal, sistem berpindah ke model berikutnya."
+            "Sistem mencoba model secara berurutan. "
+            "Jika satu model gagal, sistem mencoba model berikutnya."
         )
         return "AUTO"
 
-    selected = st.selectbox(
+    default_index = (
+        models.index(DEFAULT_MODEL)
+        if DEFAULT_MODEL in models else 0
+    )
+
+    return st.selectbox(
         "Pilih model Gemini",
         models,
+        index=default_index,
         key=f"selected_{key}"
     )
 
-    return selected
-
 
 # ============================================================
-# JOURNAL OPERATIONS
+# JOURNAL CRUD
 # ============================================================
 
 def create_journal(
-    title, content, category, mood, tags, journal_date
+    title,
+    content,
+    category,
+    mood,
+    tags,
+    journal_date
 ):
+
     with db_session() as db:
+
         db.add(
             Journal(
                 title=title,
@@ -473,13 +486,20 @@ def create_journal(
 
 
 def update_journal(
-    journal_id, title, content, category,
-    mood, tags, journal_date
+    journal_id,
+    title,
+    content,
+    category,
+    mood,
+    tags,
+    journal_date
 ):
+
     with db_session() as db:
+
         item = db.get(Journal, journal_id)
 
-        if not item:
+        if item is None:
             raise ValueError("Jurnal tidak ditemukan.")
 
         item.title = title
@@ -491,47 +511,86 @@ def update_journal(
 
 
 def delete_journal(journal_id):
+
     with db_session() as db:
+
         item = db.get(Journal, journal_id)
 
-        if item:
+        if item is not None:
             db.delete(item)
 
 
 def get_journals(search=""):
+
+    columns = [
+        Journal.id,
+        Journal.title,
+        Journal.content,
+        Journal.category,
+        Journal.mood,
+        Journal.tags,
+        Journal.journal_date,
+        Journal.created_at,
+        Journal.updated_at
+    ]
+
     with db_session() as db:
-        items = db.scalars(
-            select(Journal).order_by(
+
+        result = db.execute(
+            select(*columns).order_by(
                 desc(Journal.journal_date),
                 desc(Journal.id)
             )
-        ).all()
+        )
 
-        if search:
-            word = search.lower()
+        items = rows_as_dicts(result)
 
-            items = [
-                x for x in items
-                if word in (x.title or "").lower()
-                or word in (x.content or "").lower()
-                or word in (x.category or "").lower()
-                or word in (x.tags or "").lower()
-            ]
+    if search:
 
-        return items
+        word = search.lower()
+
+        items = [
+            item for item in items
+            if word in (item["title"] or "").lower()
+            or word in (item["content"] or "").lower()
+            or word in (item["category"] or "").lower()
+            or word in (item["tags"] or "").lower()
+        ]
+
+    return items
 
 
 def get_ai_history():
+
+    columns = [
+        AIHistory.id,
+        AIHistory.question,
+        AIHistory.answer,
+        AIHistory.model,
+        AIHistory.mode,
+        AIHistory.created_at
+    ]
+
     with db_session() as db:
-        return db.scalars(
-            select(AIHistory).order_by(
+
+        result = db.execute(
+            select(*columns).order_by(
                 desc(AIHistory.id)
             ).limit(200)
-        ).all()
+        )
+
+        return rows_as_dicts(result)
 
 
-def save_ai_history(question, answer, model, mode):
+def save_ai_history(
+    question,
+    answer,
+    model,
+    mode
+):
+
     with db_session() as db:
+
         db.add(
             AIHistory(
                 question=question,
@@ -547,6 +606,7 @@ def save_ai_history(question, answer, model, mode):
 # ============================================================
 
 def verify_password(password):
+
     if not JOURNAL_PASSWORD:
         return False
 
@@ -557,6 +617,7 @@ def verify_password(password):
 
 
 def login_page():
+
     st.markdown(
         "<h1 style='text-align:center'>📔 DIKA JOURNAL</h1>",
         unsafe_allow_html=True
@@ -572,7 +633,9 @@ def login_page():
     _, center, _ = st.columns([1, 1.2, 1])
 
     with center:
+
         with st.form("login_form"):
+
             password = st.text_input(
                 "Password",
                 type="password"
@@ -584,9 +647,11 @@ def login_page():
             )
 
             if submitted:
+
                 if verify_password(password):
                     st.session_state.authenticated = True
                     st.rerun()
+
                 else:
                     st.error("Password salah.")
 
@@ -596,71 +661,93 @@ def login_page():
 # ============================================================
 
 def dashboard_page():
+
     st.title("📊 Dashboard")
 
     entries = get_journals()
 
     today_count = sum(
-        1 for x in entries
-        if x.journal_date == date.today()
+        1 for item in entries
+        if item["journal_date"] == date.today()
     )
 
-    categories = set(
-        x.category for x in entries
-        if x.category
-    )
+    categories = {
+        item["category"]
+        for item in entries
+        if item["category"]
+    }
 
-    a, b, c = st.columns(3)
+    col1, col2, col3 = st.columns(3)
 
-    a.metric("Total Jurnal", len(entries))
-    b.metric("Hari Ini", today_count)
-    c.metric("Kategori", len(categories))
+    col1.metric("Total Jurnal", len(entries))
+    col2.metric("Hari Ini", today_count)
+    col3.metric("Kategori", len(categories))
 
     st.divider()
+
     st.subheader("Jurnal Terbaru")
 
     if not entries:
-        st.info("Belum ada jurnal.")
+        st.info(
+            "Belum ada jurnal. Mulai dengan menulis catatan pertamamu."
+        )
         return
 
     for item in entries[:5]:
+
         with st.container(border=True):
+
             st.markdown(
-                f"**{item.mood} {item.title}**"
+                f"**{item['mood']} {item['title']}**"
             )
+
             st.caption(
-                f"{item.journal_date} · {item.category}"
+                f"{item['journal_date']} · "
+                f"{item['category'] or 'Lainnya'}"
             )
-            st.write((item.content or "")[:300])
+
+            st.write(
+                (item["content"] or "")[:300]
+            )
 
 
 # ============================================================
 # CREATE JOURNAL
 # ============================================================
 
+CATEGORIES = [
+    "Pribadi",
+    "Pekerjaan",
+    "Keluarga",
+    "Pendidikan",
+    "Bisnis",
+    "Teknologi",
+    "Penelitian",
+    "Kesehatan",
+    "Perjalanan",
+    "Ide",
+    "Lainnya"
+]
+
+MOODS = [
+    "😊 Bahagia",
+    "😐 Biasa saja",
+    "😔 Sedih",
+    "😡 Marah",
+    "😴 Lelah",
+    "🤔 Berpikir",
+    "🔥 Semangat",
+    "❤️ Bersyukur",
+    "😰 Cemas"
+]
+
+
 def new_journal_page():
+
     st.title("✍️ Tulis Jurnal")
 
-    categories = [
-        "Pribadi", "Pekerjaan", "Keluarga",
-        "Pendidikan", "Bisnis", "Teknologi",
-        "Penelitian", "Kesehatan", "Perjalanan",
-        "Ide", "Lainnya"
-    ]
-
-    moods = [
-        "😊 Bahagia",
-        "😐 Biasa saja",
-        "😔 Sedih",
-        "😡 Marah",
-        "😴 Lelah",
-        "🤔 Berpikir",
-        "🔥 Semangat",
-        "❤️ Bersyukur",
-        "😰 Cemas"
-    ]
-
     with st.form("new_journal"):
+
         title = st.text_input("Judul")
 
         journal_date = st.date_input(
@@ -670,12 +757,12 @@ def new_journal_page():
 
         category = st.selectbox(
             "Kategori",
-            categories
+            CATEGORIES
         )
 
         mood = st.selectbox(
             "Suasana hati",
-            moods
+            MOODS
         )
 
         tags = st.text_input(
@@ -694,12 +781,17 @@ def new_journal_page():
         )
 
         if submitted:
+
             if not title.strip() or not content.strip():
+
                 st.error(
                     "Judul dan isi jurnal wajib diisi."
                 )
+
             else:
+
                 try:
+
                     create_journal(
                         title.strip(),
                         content.strip(),
@@ -708,17 +800,26 @@ def new_journal_page():
                         tags.strip(),
                         journal_date
                     )
-                    st.success("Jurnal tersimpan.")
+
+                    st.success(
+                        "Jurnal berhasil disimpan."
+                    )
+
                     st.rerun()
+
                 except Exception as error:
-                    st.error(str(error))
+
+                    st.error(
+                        f"Gagal menyimpan jurnal: {error}"
+                    )
 
 
 # ============================================================
-# ALL JOURNALS
+# ALL JOURNALS: VIEW, EDIT, DELETE
 # ============================================================
 
 def journal_list_page():
+
     st.title("📚 Semua Jurnal")
 
     search = st.text_input(
@@ -728,130 +829,172 @@ def journal_list_page():
 
     entries = get_journals(search)
 
-    st.caption(f"{len(entries)} jurnal ditemukan.")
-
-    categories = [
-        "Pribadi", "Pekerjaan", "Keluarga",
-        "Pendidikan", "Bisnis", "Teknologi",
-        "Penelitian", "Kesehatan", "Perjalanan",
-        "Ide", "Lainnya"
-    ]
+    st.caption(
+        f"{len(entries)} jurnal ditemukan."
+    )
 
     for item in entries:
+
         with st.expander(
-            f"{item.mood} {item.title} — {item.journal_date}"
+            f"{item['mood']} {item['title']} — {item['journal_date']}"
         ):
+
             st.caption(
-                f"{item.category} · {item.tags or '-'}"
+                f"{item['category'] or 'Lainnya'} · "
+                f"{item['tags'] or '-'}"
             )
 
-            st.write(item.content)
+            st.write(item["content"])
 
-            with st.form(f"edit_{item.id}"):
+            with st.form(f"edit_{item['id']}"):
+
                 title = st.text_input(
                     "Judul",
-                    value=item.title
+                    value=item["title"]
                 )
 
                 journal_date = st.date_input(
                     "Tanggal",
-                    value=item.journal_date
+                    value=item["journal_date"]
+                )
+
+                category_index = (
+                    CATEGORIES.index(item["category"])
+                    if item["category"] in CATEGORIES else 0
                 )
 
                 category = st.selectbox(
                     "Kategori",
-                    categories,
-                    index=(
-                        categories.index(item.category)
-                        if item.category in categories else 0
-                    )
+                    CATEGORIES,
+                    index=category_index
                 )
 
                 mood = st.text_input(
                     "Suasana hati",
-                    value=item.mood or ""
+                    value=item["mood"] or ""
                 )
 
                 tags = st.text_input(
                     "Tag",
-                    value=item.tags or ""
+                    value=item["tags"] or ""
                 )
 
                 content = st.text_area(
                     "Isi jurnal",
-                    value=item.content,
+                    value=item["content"],
                     height=200
                 )
 
-                if st.form_submit_button("Simpan perubahan"):
+                if st.form_submit_button(
+                    "Simpan perubahan"
+                ):
+
                     try:
+
                         update_journal(
-                            item.id, title, content,
-                            category, mood, tags, journal_date
+                            item["id"],
+                            title,
+                            content,
+                            category,
+                            mood,
+                            tags,
+                            journal_date
                         )
-                        st.success("Jurnal diperbarui.")
+
+                        st.success(
+                            "Jurnal diperbarui."
+                        )
+
                         st.rerun()
+
                     except Exception as error:
-                        st.error(str(error))
+
+                        st.error(
+                            f"Gagal memperbarui jurnal: {error}"
+                        )
+
+            confirm_key = f"confirm_delete_{item['id']}"
 
             if st.button(
                 "🗑️ Hapus",
-                key=f"delete_{item.id}"
+                key=f"delete_{item['id']}"
             ):
-                st.session_state.confirm_delete = item.id
-                st.rerun()
 
-            if st.session_state.get("confirm_delete") == item.id:
-                st.warning("Yakin ingin menghapus jurnal ini?")
+                st.session_state[confirm_key] = True
 
-                col1, col2 = st.columns(2)
+            if st.session_state.get(confirm_key):
 
-                with col1:
+                st.warning(
+                    "Yakin ingin menghapus jurnal ini?"
+                )
+
+                col_yes, col_no = st.columns(2)
+
+                with col_yes:
+
                     if st.button(
                         "Ya, hapus",
-                        key=f"yes_{item.id}"
+                        key=f"yes_{item['id']}"
                     ):
-                        delete_journal(item.id)
-                        st.session_state.confirm_delete = None
-                        st.rerun()
 
-                with col2:
+                        try:
+
+                            delete_journal(item["id"])
+
+                            st.session_state[confirm_key] = False
+
+                            st.success(
+                                "Jurnal dihapus."
+                            )
+
+                            st.rerun()
+
+                        except Exception as error:
+
+                            st.error(
+                                f"Gagal menghapus jurnal: {error}"
+                            )
+
+                with col_no:
+
                     if st.button(
                         "Batal",
-                        key=f"no_{item.id}"
+                        key=f"no_{item['id']}"
                     ):
-                        st.session_state.confirm_delete = None
+
+                        st.session_state[confirm_key] = False
                         st.rerun()
 
 
 # ============================================================
-# JOURNAL CONTEXT FOR AI
+# JOURNAL CONTEXT AND AI
 # ============================================================
 
 def journal_context(entries):
+
     if not entries:
         return "Belum ada catatan jurnal."
 
-    result = []
+    blocks = []
 
     for item in entries:
-        result.append(
-            f"""
-Tanggal: {item.journal_date}
-Judul: {item.title}
-Kategori: {item.category}
-Suasana hati: {item.mood}
-Tag: {item.tags}
+
+        blocks.append(
+            f"""Tanggal: {item['journal_date']}
+Judul: {item['title']}
+Kategori: {item['category']}
+Suasana hati: {item['mood']}
+Tag: {item['tags']}
 
 Isi:
-{item.content}
-"""
+{item['content']}"""
         )
 
-    return "\n\n".join(result)
+    return "\n\n".join(blocks)
 
 
 def run_ai(prompt, selected_model):
+
     result = generate_with_fallback(
         prompt,
         selected_model=selected_model
@@ -872,12 +1015,15 @@ def run_ai(prompt, selected_model):
 # ============================================================
 
 def ai_analysis_page():
+
     st.title("🧠 Analisis Jurnal AI")
 
     entries = get_journals()
 
     if not entries:
-        st.warning("Belum ada jurnal untuk dianalisis.")
+        st.warning(
+            "Belum ada jurnal untuk dianalisis."
+        )
         return
 
     selected_model = model_selector("analysis")
@@ -909,8 +1055,8 @@ def ai_analysis_page():
         type="primary",
         use_container_width=True
     ):
-        prompt = f"""
-Kamu adalah DIKA JOURNAL AI, asisten analisis jurnal pribadi.
+
+        prompt = f"""Kamu adalah DIKA JOURNAL AI, asisten analisis jurnal pribadi.
 
 Analisis hanya berdasarkan data yang tersedia.
 Jangan mengarang fakta.
@@ -941,24 +1087,35 @@ Gunakan bahasa Indonesia yang alami dan jelas.
 """
 
         try:
+
             with st.spinner(
                 "AI sedang membaca dan menganalisis jurnal..."
             ):
-                result = run_ai(prompt, selected_model)
+
+                result = run_ai(
+                    prompt,
+                    selected_model
+                )
 
             st.success(
                 f"Analisis berhasil menggunakan {result['model']}"
             )
 
             if result["mode"] == "Automatic":
+
                 st.caption(
                     f"Jumlah percobaan model: {result['attempts']}"
                 )
 
-            st.markdown(result["answer"])
+            st.markdown(
+                result["answer"]
+            )
 
         except Exception as error:
-            st.error(str(error))
+
+            st.error(
+                f"Analisis AI gagal: {error}"
+            )
 
 
 # ============================================================
@@ -966,6 +1123,7 @@ Gunakan bahasa Indonesia yang alami dan jelas.
 # ============================================================
 
 def ai_chat_page():
+
     st.title("💬 Tanya Jurnal")
 
     entries = get_journals()
@@ -981,9 +1139,7 @@ def ai_chat_page():
 
     question = st.text_area(
         "Pertanyaan",
-        placeholder=(
-            "Apa perkembangan saya selama beberapa bulan terakhir?"
-        ),
+        placeholder="Apa perkembangan saya selama beberapa bulan terakhir?",
         height=120
     )
 
@@ -992,12 +1148,15 @@ def ai_chat_page():
         type="primary",
         use_container_width=True
     ):
+
         if not question.strip():
-            st.warning("Pertanyaan belum diisi.")
+
+            st.warning(
+                "Pertanyaan belum diisi."
+            )
             return
 
-        prompt = f"""
-Kamu adalah asisten pribadi DIKA JOURNAL.
+        prompt = f"""Kamu adalah asisten pribadi DIKA JOURNAL.
 
 Jawab pertanyaan berdasarkan jurnal berikut.
 Jangan mengarang fakta.
@@ -1014,17 +1173,29 @@ Jawab menggunakan bahasa Indonesia yang jelas.
 """
 
         try:
-            with st.spinner("Menghubungi Gemini..."):
-                result = run_ai(prompt, selected_model)
+
+            with st.spinner(
+                "Menghubungi Gemini..."
+            ):
+
+                result = run_ai(
+                    prompt,
+                    selected_model
+                )
 
             st.success(
                 f"Model yang menjawab: {result['model']}"
             )
 
-            st.markdown(result["answer"])
+            st.markdown(
+                result["answer"]
+            )
 
         except Exception as error:
-            st.error(str(error))
+
+            st.error(
+                f"Pertanyaan AI gagal: {error}"
+            )
 
 
 # ============================================================
@@ -1032,6 +1203,7 @@ Jawab menggunakan bahasa Indonesia yang jelas.
 # ============================================================
 
 def ai_history_page():
+
     st.title("🗂️ Riwayat AI")
 
     histories = get_ai_history()
@@ -1041,51 +1213,73 @@ def ai_history_page():
         return
 
     for item in histories:
+
         with st.expander(
-            f"{item.model} · {item.created_at}"
+            f"{item['model']} · {item['created_at']}"
         ):
+
             st.caption(
-                f"Mode: {item.mode}"
+                f"Mode: {item['mode']}"
             )
 
-            st.markdown("**Instruksi / Pertanyaan**")
-            st.write(item.question)
+            st.markdown(
+                "**Instruksi / Pertanyaan**"
+            )
+
+            st.write(
+                item["question"]
+            )
 
             st.divider()
 
-            st.markdown("**Jawaban**")
-            st.markdown(item.answer)
+            st.markdown(
+                "**Jawaban**"
+            )
+
+            st.markdown(
+                item["answer"]
+            )
 
 
 # ============================================================
-# MODEL LABORATORY
+# GEMINI MODEL LABORATORY
 # ============================================================
 
 def model_laboratory_page():
+
     st.title("🔬 Gemini Model Laboratory")
 
     st.write(
-        "Halaman untuk melihat model yang benar-benar "
-        "tersedia pada API key Gemini."
+        "Melihat model yang tersedia dan dapat dipanggil melalui Gemini API."
     )
 
     if st.button(
         "🔄 Perbarui daftar model",
         use_container_width=True
     ):
+
         try:
+
             models = discover_models(force=True)
+
             st.success(
                 f"Ditemukan {len(models)} model."
             )
+
         except Exception as error:
-            st.error(str(error))
+
+            st.error(
+                f"Gagal memperbarui daftar model: {error}"
+            )
 
     try:
+
         models = discover_models()
 
         if not models:
-            st.warning("Tidak ada model yang ditemukan.")
+            st.warning(
+                "Tidak ada model yang ditemukan."
+            )
             return
 
         st.metric(
@@ -1093,26 +1287,26 @@ def model_laboratory_page():
             len(models)
         )
 
-        df = pd.DataFrame({
-            "No": range(1, len(models) + 1),
-            "Model API": models
-        })
-
         st.dataframe(
-            df,
+            pd.DataFrame({
+                "No": range(1, len(models) + 1),
+                "Model API": models
+            }),
             use_container_width=True,
             hide_index=True
         )
 
         st.caption(
-            "Daftar ini hanya mencakup model yang API-nya "
-            "menyatakan mendukung generateContent. "
-            "Kuota dan keberhasilan pemanggilan tetap "
-            "bergantung pada akun serta status model."
+            "Daftar ini berasal dari Gemini API. "
+            "Kuota dan keberhasilan pemanggilan bergantung "
+            "pada akun serta status model."
         )
 
     except Exception as error:
-        st.error(str(error))
+
+        st.error(
+            f"Gagal mengambil model: {error}"
+        )
 
 
 # ============================================================
@@ -1120,6 +1314,7 @@ def model_laboratory_page():
 # ============================================================
 
 def statistics_page():
+
     st.title("📈 Statistik Jurnal")
 
     entries = get_journals()
@@ -1130,9 +1325,9 @@ def statistics_page():
 
     df = pd.DataFrame([
         {
-            "Tanggal": item.journal_date,
-            "Kategori": item.category or "Lainnya",
-            "Suasana hati": item.mood or "Tidak diketahui"
+            "Tanggal": item["journal_date"],
+            "Kategori": item["category"] or "Lainnya",
+            "Suasana hati": item["mood"] or "Tidak diketahui"
         }
         for item in entries
     ])
@@ -1145,8 +1340,10 @@ def statistics_page():
 
     st.subheader("Aktivitas harian")
 
+    daily = df.groupby("Tanggal").size().sort_index()
+
     st.line_chart(
-        df.groupby("Tanggal").size()
+        daily
     )
 
     st.subheader("Suasana hati")
@@ -1161,6 +1358,7 @@ def statistics_page():
 # ============================================================
 
 def export_page():
+
     st.title("📥 Ekspor Data")
 
     entries = get_journals()
@@ -1171,14 +1369,14 @@ def export_page():
 
     df = pd.DataFrame([
         {
-            "Tanggal": str(x.journal_date),
-            "Judul": x.title,
-            "Isi": x.content,
-            "Kategori": x.category,
-            "Suasana Hati": x.mood,
-            "Tag": x.tags
+            "Tanggal": str(item["journal_date"]),
+            "Judul": item["title"],
+            "Isi": item["content"],
+            "Kategori": item["category"],
+            "Suasana Hati": item["mood"],
+            "Tag": item["tags"]
         }
-        for x in entries
+        for item in entries
     ])
 
     st.download_button(
@@ -1203,6 +1401,7 @@ def export_page():
 # ============================================================
 
 def settings_page():
+
     st.title("⚙️ Pengaturan")
 
     st.subheader("Informasi aplikasi")
@@ -1237,6 +1436,7 @@ def settings_page():
     st.subheader("Model Gemini")
 
     try:
+
         models = discover_models()
 
         st.success(
@@ -1247,11 +1447,14 @@ def settings_page():
             st.write(f"• {model}")
 
     except Exception as error:
-        st.error(str(error))
+
+        st.error(
+            f"Gagal memeriksa model: {error}"
+        )
 
 
 # ============================================================
-# MAIN
+# MAIN APPLICATION
 # ============================================================
 
 def main():
@@ -1260,11 +1463,15 @@ def main():
         st.session_state.authenticated = False
 
     if not DATABASE_URL:
-        st.error("DATABASE_URL belum dikonfigurasi.")
+        st.error(
+            "DATABASE_URL belum dikonfigurasi."
+        )
         st.stop()
 
     if not JOURNAL_PASSWORD:
-        st.error("JOURNAL_PASSWORD belum dikonfigurasi.")
+        st.error(
+            "JOURNAL_PASSWORD belum dikonfigurasi."
+        )
         st.stop()
 
     if not st.session_state.authenticated:
@@ -1272,14 +1479,18 @@ def main():
         st.stop()
 
     try:
+
         get_session_factory(DATABASE_URL)
+
     except Exception as error:
+
         st.error(
-            f"Koneksi database gagal: {error}"
+            f"Koneksi atau inisialisasi database gagal: {error}"
         )
         st.stop()
 
     with st.sidebar:
+
         st.markdown("# 📔 DIKA JOURNAL")
 
         st.caption(
@@ -1307,50 +1518,35 @@ def main():
         st.divider()
 
         st.caption("Neon PostgreSQL")
-
-        st.caption(
-            "Gemini Multi-Model AI"
-        )
+        st.caption("Gemini Multi-Model AI")
 
         if st.button(
             "Keluar",
             use_container_width=True
         ):
+
             st.session_state.authenticated = False
             st.rerun()
 
     try:
-        if menu == "Dashboard":
-            dashboard_page()
 
-        elif menu == "Tulis Jurnal":
-            new_journal_page()
+        pages = {
+            "Dashboard": dashboard_page,
+            "Tulis Jurnal": new_journal_page,
+            "Semua Jurnal": journal_list_page,
+            "Analisis AI": ai_analysis_page,
+            "Tanya Jurnal": ai_chat_page,
+            "Riwayat AI": ai_history_page,
+            "Model Laboratory": model_laboratory_page,
+            "Statistik": statistics_page,
+            "Ekspor Data": export_page,
+            "Pengaturan": settings_page
+        }
 
-        elif menu == "Semua Jurnal":
-            journal_list_page()
-
-        elif menu == "Analisis AI":
-            ai_analysis_page()
-
-        elif menu == "Tanya Jurnal":
-            ai_chat_page()
-
-        elif menu == "Riwayat AI":
-            ai_history_page()
-
-        elif menu == "Model Laboratory":
-            model_laboratory_page()
-
-        elif menu == "Statistik":
-            statistics_page()
-
-        elif menu == "Ekspor Data":
-            export_page()
-
-        elif menu == "Pengaturan":
-            settings_page()
+        pages[menu]()
 
     except Exception as error:
+
         st.error(
             f"Terjadi kesalahan aplikasi: {error}"
         )
@@ -1358,8 +1554,7 @@ def main():
     st.divider()
 
     st.caption(
-        "DIKA JOURNAL · Catatan hari ini, "
-        "jejak perjalanan hidup."
+        "DIKA JOURNAL · Catatan hari ini, jejak perjalanan hidup."
     )
 
 
