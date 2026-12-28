@@ -1,0 +1,20 @@
+
+# Environment dan kredensial
+.env
+.env.*
+!.env.example
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+venv/
+.venv/
+
+# Log
+*.log
+
+# File sementara
+.DS_Store
+Thumbs.db
