@@ -1,0 +1,429 @@
+
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f2eb">
+  <meta name="description" content="DIKA JOURNAL — ruang pribadi untuk mencatat, mengingat, dan memahami perjalanan hidup.">
+  <title>DIKA JOURNAL</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <div id="app" class="app-shell">
+
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="DIKA JOURNAL">
+        <span class="brand-mark">d.</span>
+        <span class="brand-name">DIKA <i>JOURNAL</i></span>
+      </a>
+
+      <div class="top-actions">
+        <span id="connection-state" class="connection-state">
+          <span class="status-dot"></span> Menghubungkan
+        </span>
+        <button id="theme-button" class="icon-button" type="button" aria-label="Ganti tema">◐</button>
+        <button id="logout-button" class="icon-button hidden" type="button" aria-label="Keluar">↗</button>
+      </div>
+    </header>
+
+    <main id="login-view" class="login-wrap">
+      <section class="login-card">
+        <p class="eyebrow">RUANG PRIBADI · SEJAK HARI INI</p>
+        <h1>Setiap hari<br><em>punya cerita.</em></h1>
+
+        <p class="muted">
+          Masuk ke jurnal pribadimu. Simpan hal-hal kecil, ide,
+          pengalaman, dan perjalanan yang ingin kamu ingat.
+        </p>
+
+        <form id="login-form" class="form-stack">
+          <label for="login-password">Kata sandi jurnal</label>
+
+          <div class="password-wrap">
+            <input
+              id="login-password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Masukkan kata sandi"
+              required
+            >
+            <button id="toggle-password" type="button" class="password-toggle">Lihat</button>
+          </div>
+
+          <button class="primary-button" type="submit">
+            Masuk ke jurnal <span>→</span>
+          </button>
+
+          <p id="login-error" class="form-error" role="alert"></p>
+        </form>
+
+        <div class="login-foot">
+          <span>DIKA JOURNAL</span>
+          <span>CATATAN YANG BERARTI</span>
+        </div>
+      </section>
+
+      <aside class="login-aside">
+        <div class="quote-mark">“</div>
+        <p>
+          Menulis bukan sekadar mengingat apa yang terjadi,
+          tetapi memahami apa yang telah kita lalui.
+        </p>
+        <span>— CATATAN PRIBADI</span>
+      </aside>
+    </main>
+
+    <div id="workspace" class="workspace hidden">
+
+      <aside class="sidebar">
+        <div class="sidebar-intro">
+          <p class="eyebrow">PERSONAL ARCHIVE</p>
+          <h2>Ruang<br><em>ceritamu.</em></h2>
+          <p class="muted small">
+            Tempat menyimpan pikiran, pengalaman, dan hal-hal
+            yang ingin dikenang.
+          </p>
+        </div>
+
+        <nav class="side-nav" aria-label="Navigasi utama">
+          <button class="nav-item active" data-view="journal" type="button">
+            <span>▤</span> Catatan jurnal
+          </button>
+          <button class="nav-item" data-view="insights" type="button">
+            <span>◷</span> Kilas balik
+          </button>
+          <button class="nav-item" data-view="assistant" type="button">
+            <span>✳</span> Tanya jurnal
+          </button>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="sidebar-date" id="sidebar-date"></div>
+          <div class="sidebar-caption">MENULIS · MENGINGAT · MEMAHAMI</div>
+        </div>
+      </aside>
+
+      <section class="main-panel">
+
+        <div class="mobile-heading">
+          <p class="eyebrow">PERSONAL ARCHIVE</p>
+          <h2>Ruang <em>ceritamu.</em></h2>
+        </div>
+
+        <!-- HALAMAN JURNAL -->
+        <section id="view-journal" class="view active">
+
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow" id="today-label">CATATAN HARIAN</p>
+              <h1>Jurnal <em>pribadi.</em></h1>
+              <p class="muted">
+                Halaman untuk menaruh cerita hari ini dan
+                mengingat hari-hari sebelumnya.
+              </p>
+            </div>
+
+            <button id="new-entry-button" class="primary-button new-entry-button" type="button">
+              ＋ Tulis catatan
+            </button>
+          </div>
+
+          <div class="stats-row">
+            <article class="stat-card">
+              <span class="stat-label">TOTAL CATATAN</span>
+              <strong id="stat-total">—</strong>
+              <span class="stat-note">tersimpan</span>
+            </article>
+
+            <article class="stat-card">
+              <span class="stat-label">HARI INI</span>
+              <strong id="stat-today">—</strong>
+              <span class="stat-note">catatan baru</span>
+            </article>
+
+            <article class="stat-card">
+              <span class="stat-label">KATEGORI</span>
+              <strong id="stat-categories">—</strong>
+              <span class="stat-note">jenis cerita</span>
+            </article>
+          </div>
+
+          <div class="toolbar">
+            <div class="search-box">
+              <span>⌕</span>
+              <input
+                id="search-input"
+                type="search"
+                placeholder="Cari judul atau isi catatan..."
+                aria-label="Cari jurnal"
+              >
+            </div>
+
+            <select id="category-filter" aria-label="Filter kategori">
+              <option value="">Semua kategori</option>
+            </select>
+
+            <button id="refresh-button" class="secondary-button" type="button">↻</button>
+          </div>
+
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">ARSIP PRIBADI</p>
+              <h2>Catatan <em>terbaru</em></h2>
+            </div>
+            <button id="export-button" class="text-button" type="button">
+              Unduh CSV ↗
+            </button>
+          </div>
+
+          <div id="journal-list" class="journal-list">
+            <div class="empty-state">Memuat catatan...</div>
+          </div>
+
+          <div id="list-status" class="list-status"></div>
+        </section>
+
+        <!-- HALAMAN KILAS BALIK -->
+        <section id="view-insights" class="view">
+
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">REFLEKSI DAN POLA</p>
+              <h1>Kilas <em>balik.</em></h1>
+              <p class="muted">
+                Lihat kembali jejak catatan yang sudah kamu kumpulkan.
+              </p>
+            </div>
+          </div>
+
+          <div class="stats-row insights-stats">
+            <article class="stat-card">
+              <span class="stat-label">TOTAL CATATAN</span>
+              <strong id="insight-total">—</strong>
+              <span class="stat-note">sepanjang waktu</span>
+            </article>
+
+            <article class="stat-card">
+              <span class="stat-label">CATATAN HARI INI</span>
+              <strong id="insight-today">—</strong>
+              <span class="stat-note">hari ini</span>
+            </article>
+          </div>
+
+          <div class="insight-grid">
+            <article class="paper-card">
+              <p class="eyebrow">KATEGORI</p>
+              <h2>Topik yang <em>tercatat.</em></h2>
+              <div id="category-breakdown" class="breakdown"></div>
+            </article>
+
+            <article class="paper-card">
+              <p class="eyebrow">SUASANA HATI</p>
+              <h2>Ragam <em>perasaan.</em></h2>
+              <div id="mood-breakdown" class="breakdown"></div>
+            </article>
+          </div>
+
+          <article class="paper-card activity-card">
+            <p class="eyebrow">KONSISTENSI</p>
+            <h2>Aktivitas <em>menulis.</em></h2>
+            <div id="daily-activity" class="activity-list"></div>
+          </article>
+
+          <button id="analyze-button" class="primary-button" type="button">
+            ✳ Analisis jurnal dengan Gemini
+          </button>
+
+          <div id="analysis-result" class="ai-result hidden"></div>
+        </section>
+
+        <!-- HALAMAN AI -->
+        <section id="view-assistant" class="view">
+
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">GEMINI · BERDASARKAN ARSIPMU</p>
+              <h1>Tanya <em>jurnal.</em></h1>
+              <p class="muted">
+                Ajukan pertanyaan tentang catatanmu. Jawaban dibuat
+                berdasarkan maksimal 50 catatan terbaru.
+              </p>
+            </div>
+          </div>
+
+          <div class="assistant-card">
+            <div class="assistant-intro">
+              <span class="ai-symbol">✳</span>
+              <div>
+                <strong>Ruang refleksi</strong>
+                <p class="muted small">
+                  AI membantu menemukan hubungan dan pola dari tulisanmu.
+                </p>
+              </div>
+            </div>
+
+            <div id="chat-messages" class="chat-messages">
+              <div class="assistant-message">
+                Halo. Kamu bisa bertanya tentang pengalaman, kebiasaan,
+                ide, atau perkembangan yang pernah kamu tulis di jurnal.
+              </div>
+            </div>
+
+            <form id="chat-form" class="chat-form">
+              <textarea
+                id="chat-question"
+                rows="2"
+                placeholder="Contoh: Apa hal yang paling sering membuatku bersemangat?"
+                required
+              ></textarea>
+
+              <button class="primary-button" type="submit">
+                Kirim pertanyaan →
+              </button>
+            </form>
+          </div>
+
+          <div class="suggestions">
+            <span class="eyebrow">CONTOH PERTANYAAN</span>
+
+            <div class="suggestion-list">
+              <button type="button" class="suggestion">
+                Apa tema yang sering muncul?
+              </button>
+              <button type="button" class="suggestion">
+                Bagaimana perkembangan aktivitasku?
+              </button>
+              <button type="button" class="suggestion">
+                Apa ide yang belum kutindaklanjuti?
+              </button>
+            </div>
+          </div>
+
+          <div class="history-section">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">RIWAYAT</p>
+                <h2>Percakapan <em>sebelumnya.</em></h2>
+              </div>
+            </div>
+
+            <div id="ai-history" class="history-list"></div>
+          </div>
+        </section>
+
+      </section>
+    </div>
+
+    <!-- NAVIGASI MOBILE -->
+    <nav class="mobile-nav hidden" id="mobile-nav" aria-label="Navigasi bawah">
+      <button class="nav-item active" data-view="journal" type="button">
+        <span>▤</span>Jurnal
+      </button>
+      <button class="nav-item" data-view="insights" type="button">
+        <span>◷</span>Kilas balik
+      </button>
+      <button class="nav-item" data-view="assistant" type="button">
+        <span>✳</span>Tanya AI
+      </button>
+    </nav>
+  </div>
+
+  <!-- FORM CATATAN -->
+  <dialog id="entry-dialog" class="entry-dialog">
+    <form id="entry-form" method="dialog">
+
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">ARSIP PRIBADI</p>
+          <h2 id="dialog-title">Catatan <em>baru.</em></h2>
+        </div>
+
+        <button id="close-dialog" class="icon-button" type="button" aria-label="Tutup">
+          ×
+        </button>
+      </div>
+
+      <input id="entry-id" type="hidden">
+
+      <label for="entry-title">Judul catatan</label>
+      <input
+        id="entry-title"
+        maxlength="250"
+        placeholder="Apa yang ingin kamu ingat?"
+        required
+      >
+
+      <label for="entry-content">Ceritakan di sini</label>
+      <textarea
+        id="entry-content"
+        rows="8"
+        placeholder="Tuliskan pengalaman, pikiran, atau ide..."
+        required
+      ></textarea>
+
+      <div class="form-grid">
+        <div>
+          <label for="entry-date">Tanggal</label>
+          <input id="entry-date" type="date" required>
+        </div>
+
+        <div>
+          <label for="entry-category">Kategori</label>
+          <input id="entry-category" list="category-options" placeholder="Pribadi">
+          <datalist id="category-options">
+            <option value="Pribadi">
+            <option value="Pekerjaan">
+            <option value="Ide">
+            <option value="Keluarga">
+            <option value="Refleksi">
+          </datalist>
+        </div>
+
+        <div>
+          <label for="entry-mood">Suasana hati</label>
+          <select id="entry-mood">
+            <option>😊</option>
+            <option>😌</option>
+            <option>🙂</option>
+            <option>😐</option>
+            <option>😔</option>
+            <option>😤</option>
+            <option>🥳</option>
+            <option>😴</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="entry-tags">Tag</label>
+          <input id="entry-tags" placeholder="kerja, ide, harian">
+        </div>
+      </div>
+
+      <p id="entry-error" class="form-error"></p>
+
+      <div class="dialog-actions">
+        <button id="delete-entry-button" class="danger-button hidden" type="button">
+          Hapus
+        </button>
+
+        <span class="dialog-spacer"></span>
+
+        <button id="cancel-entry" class="secondary-button" type="button">
+          Batal
+        </button>
+
+        <button id="save-entry-button" class="primary-button" type="submit">
+          Simpan catatan
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
