@@ -2,7 +2,7 @@
 """
 DIKA JOURNAL PWA
 FastAPI Backend
-Version: 1.0.0
+Version: 1.0.1
 
 Menghubungkan:
 - Frontend PWA
@@ -16,11 +16,17 @@ Menghubungkan:
 
 Database menggunakan tabel yang sudah ada.
 Tidak menjalankan migrasi atau create_all().
+
+Deployment:
+Vercel
+Root Directory: pwa/backend
+Framework: FastAPI
 """
 
 import csv
 import io
 import logging
+import os
 
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -34,7 +40,10 @@ from fastapi import (
 )
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import (
+    HTTPBearer,
+    HTTPAuthorizationCredentials
+)
 
 from fastapi.responses import StreamingResponse
 
@@ -43,16 +52,24 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, func
 from sqlalchemy.orm import Session
 
-from .database import get_db, test_connection
-from .models import Journal, AIHistory
-from .auth import (
+# ============================================================
+# VERCEL IMPORT CONFIGURATION
+# ============================================================
+
+# Root Directory Vercel adalah pwa/backend.
+# Karena itu, modul diimpor langsung tanpa tanda titik.
+
+from database import get_db, test_connection
+from models import Journal, AIHistory
+
+from auth import (
     verify_password,
     create_access_token,
     verify_access_token,
     validate_auth_config
 )
 
-from . import ai
+import ai
 
 
 # ============================================================
@@ -60,7 +77,7 @@ from . import ai
 # ============================================================
 
 APP_NAME = "DIKA JOURNAL PWA"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -77,13 +94,6 @@ app = FastAPI(
 # CORS CONFIGURATION
 # ============================================================
 
-# Untuk pengembangan lokal, daftar origin dapat diatur
-# melalui environment variable.
-# Contoh:
-# CORS_ORIGINS=http://localhost:8000,https://example.com
-
-import os
-
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
@@ -97,8 +107,17 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"]
+    allow_methods=[
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "OPTIONS"
+    ],
+    allow_headers=[
+        "Authorization",
+        "Content-Type"
+    ]
 )
 
 
@@ -114,16 +133,15 @@ def require_auth(
         security
     )
 ):
-    """
-    Memeriksa bearer token pada setiap endpoint terlindungi.
-    """
 
     if credentials is None:
 
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Silakan login terlebih dahulu.",
-            headers={"WWW-Authenticate": "Bearer"}
+            headers={
+                "WWW-Authenticate": "Bearer"
+            }
         )
 
     payload = verify_access_token(
@@ -135,7 +153,9 @@ def require_auth(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token tidak valid atau sudah kedaluwarsa.",
-            headers={"WWW-Authenticate": "Bearer"}
+            headers={
+                "WWW-Authenticate": "Bearer"
+            }
         )
 
     return payload
@@ -330,11 +350,14 @@ def health_check():
 def login(data: LoginRequest):
 
     try:
+
         validate_auth_config()
 
     except RuntimeError as error:
 
-        logger.error("Authentication configuration error")
+        logger.error(
+            "Authentication configuration error"
+        )
 
         raise HTTPException(
             status_code=500,
@@ -502,7 +525,9 @@ def create_journal(
 
         db.rollback()
 
-        logger.exception("Journal creation failed")
+        logger.exception(
+            "Journal creation failed"
+        )
 
         raise HTTPException(
             status_code=500,
@@ -534,20 +559,23 @@ def update_journal(
             detail="Jurnal tidak ditemukan."
         )
 
-    item.title = data.title.strip()
-    item.content = data.content.strip()
-    item.category = data.category
-    item.mood = data.mood
-    item.tags = data.tags
-    item.journal_date = data.journal_date
-    item.updated_at = datetime.now(timezone.utc)
+    new_title = data.title.strip()
+    new_content = data.content.strip()
 
-    if not item.title or not item.content:
+    if not new_title or not new_content:
 
         raise HTTPException(
             status_code=400,
             detail="Judul dan isi jurnal wajib diisi."
         )
+
+    item.title = new_title
+    item.content = new_content
+    item.category = data.category
+    item.mood = data.mood
+    item.tags = data.tags
+    item.journal_date = data.journal_date
+    item.updated_at = datetime.now(timezone.utc)
 
     try:
 
@@ -564,7 +592,9 @@ def update_journal(
 
         db.rollback()
 
-        logger.exception("Journal update failed")
+        logger.exception(
+            "Journal update failed"
+        )
 
         raise HTTPException(
             status_code=500,
@@ -609,7 +639,9 @@ def delete_journal(
 
         db.rollback()
 
-        logger.exception("Journal deletion failed")
+        logger.exception(
+            "Journal deletion failed"
+        )
 
         raise HTTPException(
             status_code=500,
@@ -629,9 +661,13 @@ def get_categories(
 
     statement = (
         select(Journal.category)
-        .where(Journal.category.is_not(None))
+        .where(
+            Journal.category.is_not(None)
+        )
         .distinct()
-        .order_by(Journal.category)
+        .order_by(
+            Journal.category
+        )
     )
 
     categories = db.execute(
@@ -669,7 +705,9 @@ def get_statistics(
             Journal.category,
             func.count(Journal.id)
         )
-        .group_by(Journal.category)
+        .group_by(
+            Journal.category
+        )
     ).all()
 
     mood_rows = db.execute(
@@ -677,7 +715,9 @@ def get_statistics(
             Journal.mood,
             func.count(Journal.id)
         )
-        .group_by(Journal.mood)
+        .group_by(
+            Journal.mood
+        )
     ).all()
 
     daily_rows = db.execute(
@@ -685,8 +725,12 @@ def get_statistics(
             Journal.journal_date,
             func.count(Journal.id)
         )
-        .group_by(Journal.journal_date)
-        .order_by(Journal.journal_date)
+        .group_by(
+            Journal.journal_date
+        )
+        .order_by(
+            Journal.journal_date
+        )
     ).all()
 
     return {
@@ -737,7 +781,9 @@ def get_ai_models(
 
     except Exception:
 
-        logger.exception("Gemini model discovery failed")
+        logger.exception(
+            "Gemini model discovery failed"
+        )
 
         raise HTTPException(
             status_code=503,
@@ -828,7 +874,9 @@ def analyze_journals(
 
         db.rollback()
 
-        logger.exception("Journal AI analysis failed")
+        logger.exception(
+            "Journal AI analysis failed"
+        )
 
         raise HTTPException(
             status_code=503,
@@ -890,7 +938,9 @@ def ask_journals(
 
         db.rollback()
 
-        logger.exception("Journal AI question failed")
+        logger.exception(
+            "Journal AI question failed"
+        )
 
         raise HTTPException(
             status_code=503,
@@ -915,7 +965,9 @@ def get_ai_history(
 
     statement = (
         select(AIHistory)
-        .order_by(desc(AIHistory.id))
+        .order_by(
+            desc(AIHistory.id)
+        )
         .limit(limit)
     )
 
