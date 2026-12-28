@@ -12,8 +12,19 @@ Tidak membuat, mengubah, atau menghapus tabel.
 import os
 from contextlib import contextmanager
 
+from dotenv import load_dotenv
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+
+
+# ============================================================
+# LOAD ENVIRONMENT VARIABLES
+# ============================================================
+
+# Membaca file .env jika tersedia.
+# Environment variables dari server tetap dapat digunakan.
+load_dotenv()
 
 
 # ============================================================
@@ -23,6 +34,12 @@ from sqlalchemy.orm import sessionmaker
 def get_database_url():
     """
     Membaca DATABASE_URL dari environment.
+
+    Mendukung:
+    - postgres://
+    - postgresql://
+    - postgresql+psycopg://
+
     Jangan menulis connection string langsung di kode.
     """
 
@@ -51,7 +68,7 @@ def get_database_url():
 
 
 # ============================================================
-# ENGINE
+# DATABASE ENGINE
 # ============================================================
 
 DATABASE_URL = get_database_url()
@@ -81,12 +98,15 @@ SessionLocal = sessionmaker(
 
 
 # ============================================================
-# DATABASE SESSION
+# FASTAPI DATABASE DEPENDENCY
 # ============================================================
 
 def get_db():
     """
     Dependency untuk FastAPI.
+
+    Membuka session ketika endpoint dijalankan
+    dan menutupnya setelah request selesai.
     """
 
     db = SessionLocal()
@@ -98,10 +118,17 @@ def get_db():
         db.close()
 
 
+# ============================================================
+# DATABASE SESSION CONTEXT MANAGER
+# ============================================================
+
 @contextmanager
 def db_session():
     """
     Session untuk pemakaian langsung.
+
+    Otomatis commit jika berhasil.
+    Otomatis rollback jika terjadi kesalahan.
     """
 
     db = SessionLocal()
@@ -119,12 +146,15 @@ def db_session():
 
 
 # ============================================================
-# CONNECTION TEST
+# DATABASE CONNECTION TEST
 # ============================================================
 
 def test_connection():
     """
-    Menguji koneksi tanpa mengubah database.
+    Menguji koneksi database menggunakan SELECT 1.
+
+    Operasi ini hanya membaca dan tidak mengubah
+    data maupun struktur database.
     """
 
     try:
@@ -134,9 +164,15 @@ def test_connection():
                 text("SELECT 1")
             )
 
+            success = result.scalar() == 1
+
             return {
-                "success": result.scalar() == 1,
-                "message": "Database connected"
+                "success": success,
+                "message": (
+                    "Database connected"
+                    if success
+                    else "Database connection failed"
+                )
             }
 
     except Exception:
@@ -144,3 +180,15 @@ def test_connection():
             "success": False,
             "message": "Database connection failed"
         }
+
+
+# ============================================================
+# DATABASE ENGINE DISPOSAL
+# ============================================================
+
+def close_database():
+    """
+    Menutup seluruh koneksi dalam connection pool.
+    """
+
+    engine.dispose()
