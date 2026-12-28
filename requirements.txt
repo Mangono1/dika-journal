@@ -1,9 +1,6 @@
 
-fastapi
-uvicorn[standard]
+streamlit
 sqlalchemy
 psycopg[binary]
 google-genai
-jinja2
-python-multipart
-itsdangerous
+pandas
