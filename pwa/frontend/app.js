@@ -13,6 +13,7 @@ const CONFIG = {
     API_BASE: "https://dika-journal-api.vercel.app",
     TOKEN_KEY: "dika_journal_access_token",
     THEME_KEY: "dika_journal_theme",
+    MODEL_KEY: "dika_journal_ai_model",
     JOURNAL_LIMIT: 500,
     AI_HISTORY_LIMIT: 10
 };
@@ -24,6 +25,7 @@ let journals = [];
 let toastTimer = null;
 let searchTimer = null;
 let currentView = "journal";
+let selectedAIModel = localStorage.getItem(CONFIG.MODEL_KEY) || "AUTO";
 
 /* =========================================================
    API CLIENT
@@ -44,7 +46,6 @@ function authHeaders(json = true) {
 }
 
 async function api(path, options = {}) {
-
     const headers = {
         ...authHeaders(options.body !== undefined),
         ...(options.headers || {})
@@ -53,63 +54,38 @@ async function api(path, options = {}) {
     let response;
 
     try {
-
-        response = await fetch(
-            `${CONFIG.API_BASE}${path}`,
-            {
-                ...options,
-                headers
-            }
-        );
-
+        response = await fetch(`${CONFIG.API_BASE}${path}`, {
+            ...options,
+            headers
+        });
     } catch (error) {
-
         throw new Error(
             "Tidak dapat menghubungi server. Periksa koneksi internet."
         );
-
     }
 
-    const contentType =
-        response.headers.get("content-type") || "";
-
+    const contentType = response.headers.get("content-type") || "";
     let data;
 
     if (contentType.includes("application/json")) {
-
         data = await response.json();
-
     } else {
-
         data = await response.text();
-
     }
 
     if (response.status === 401) {
-
         handleExpiredSession();
-
-        throw new Error(
-            "Sesi login berakhir. Silakan masuk kembali."
-        );
-
+        throw new Error("Sesi login berakhir. Silakan masuk kembali.");
     }
 
     if (!response.ok) {
-
         let message = `Terjadi kesalahan HTTP ${response.status}`;
 
         if (data && typeof data === "object") {
-
-            message =
-                data.detail ||
-                data.message ||
-                message;
-
+            message = data.detail || data.message || message;
         }
 
         throw new Error(message);
-
     }
 
     return data;
@@ -120,23 +96,17 @@ async function api(path, options = {}) {
    ========================================================= */
 
 function showToast(message) {
-
     const element = $("toast");
-
     if (!element) return;
 
     element.textContent = message;
-
     element.classList.add("show");
 
     clearTimeout(toastTimer);
 
     toastTimer = setTimeout(() => {
-
         element.classList.remove("show");
-
     }, 3000);
-
 }
 
 /* =========================================================
@@ -144,16 +114,13 @@ function showToast(message) {
    ========================================================= */
 
 function setConnection(online, message) {
-
     const element = $("connection-state");
-
     if (!element) return;
 
     element.innerHTML = `
         <span class="status-dot ${online ? "online" : ""}"></span>
         ${escapeHTML(message)}
     `;
-
 }
 
 /* =========================================================
@@ -161,7 +128,6 @@ function setConnection(online, message) {
    ========================================================= */
 
 function escapeHTML(value) {
-
     return String(value ?? "").replace(
         /[&<>"']/g,
         character => ({
@@ -172,7 +138,6 @@ function escapeHTML(value) {
             "'": "&#39;"
         })[character]
     );
-
 }
 
 /* =========================================================
@@ -187,7 +152,6 @@ function formatDate(
         year: "numeric"
     }
 ) {
-
     if (!value) return "Tanpa tanggal";
 
     const date = new Date(`${value}T00:00:00`);
@@ -196,24 +160,16 @@ function formatDate(
         return "Tanggal tidak diketahui";
     }
 
-    return new Intl.DateTimeFormat(
-        "id-ID",
-        options
-    ).format(date);
-
+    return new Intl.DateTimeFormat("id-ID", options).format(date);
 }
 
 function getToday() {
-
     const now = new Date();
+    const offset = now.getTimezoneOffset() * 60000;
 
-    const offset =
-        now.getTimezoneOffset() * 60000;
-
-    return new Date(
-        now.getTime() - offset
-    ).toISOString().slice(0, 10);
-
+    return new Date(now.getTime() - offset)
+        .toISOString()
+        .slice(0, 10);
 }
 
 /* =========================================================
@@ -221,41 +177,26 @@ function getToday() {
    ========================================================= */
 
 function showWorkspace() {
-
     $("login-view").classList.add("hidden");
-
     $("workspace").classList.remove("hidden");
-
     $("mobile-nav").classList.remove("hidden");
-
     $("logout-button").classList.remove("hidden");
 
-    $("sidebar-date").textContent = formatDate(
-        getToday()
-    );
+    $("sidebar-date").textContent = formatDate(getToday());
 
-    $("today-label").textContent = formatDate(
-        getToday(),
-        {
-            weekday: "long",
-            day: "numeric",
-            month: "long",
-            year: "numeric"
-        }
-    ).toUpperCase();
-
+    $("today-label").textContent = formatDate(getToday(), {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+    }).toUpperCase();
 }
 
 function showLogin() {
-
     $("login-view").classList.remove("hidden");
-
     $("workspace").classList.add("hidden");
-
     $("mobile-nav").classList.add("hidden");
-
     $("logout-button").classList.add("hidden");
-
 }
 
 /* =========================================================
@@ -263,39 +204,23 @@ function showLogin() {
    ========================================================= */
 
 function handleExpiredSession() {
-
     token = "";
-
-    localStorage.removeItem(
-        CONFIG.TOKEN_KEY
-    );
-
+    localStorage.removeItem(CONFIG.TOKEN_KEY);
     showLogin();
-
 }
 
 function logout(showMessage = true) {
-
     token = "";
-
-    localStorage.removeItem(
-        CONFIG.TOKEN_KEY
-    );
+    localStorage.removeItem(CONFIG.TOKEN_KEY);
 
     journals = [];
 
     showLogin();
-
     setConnection(false, "Belum masuk");
 
     if (showMessage) {
-
-        showToast(
-            "Kamu sudah keluar dari jurnal."
-        );
-
+        showToast("Kamu sudah keluar dari jurnal.");
     }
-
 }
 
 /* =========================================================
@@ -303,7 +228,6 @@ function logout(showMessage = true) {
    ========================================================= */
 
 async function login(event) {
-
     event.preventDefault();
 
     const button = $("login-form").querySelector(
@@ -311,72 +235,49 @@ async function login(event) {
     );
 
     const password = $("login-password").value;
-
     const errorElement = $("login-error");
 
     errorElement.textContent = "";
 
     if (!password.trim()) {
-
-        errorElement.textContent =
-            "Kata sandi wajib diisi.";
-
+        errorElement.textContent = "Kata sandi wajib diisi.";
         return;
-
     }
 
     button.disabled = true;
-
     button.textContent = "Memeriksa...";
 
     setConnection(false, "Memeriksa login");
 
     try {
-
         const response = await fetch(
             `${CONFIG.API_BASE}/api/auth/login`,
             {
                 method: "POST",
-
                 headers: {
                     "Content-Type": "application/json"
                 },
-
-                body: JSON.stringify({
-                    password: password
-                })
+                body: JSON.stringify({ password })
             }
         );
 
         const data = await response.json();
 
         if (!response.ok) {
-
-            throw new Error(
-                data.detail || "Login gagal."
-            );
-
+            throw new Error(data.detail || "Login gagal.");
         }
 
         if (!data.access_token) {
-
-            throw new Error(
-                "Server tidak mengirim token login."
-            );
-
+            throw new Error("Server tidak mengirim token login.");
         }
 
         token = data.access_token;
 
-        localStorage.setItem(
-            CONFIG.TOKEN_KEY,
-            token
-        );
+        localStorage.setItem(CONFIG.TOKEN_KEY, token);
 
         $("login-password").value = "";
 
         showWorkspace();
-
         setConnection(true, "Terhubung");
 
         await loadDashboard();
@@ -384,21 +285,13 @@ async function login(event) {
         showToast("Selamat datang di DIKA JOURNAL.");
 
     } catch (error) {
-
-        errorElement.textContent =
-            error.message;
-
+        errorElement.textContent = error.message;
         setConnection(false, "Login gagal");
 
     } finally {
-
         button.disabled = false;
-
-        button.innerHTML =
-            'Masuk ke jurnal <span>→</span>';
-
+        button.innerHTML = 'Masuk ke jurnal <span>→</span>';
     }
-
 }
 
 /* =========================================================
@@ -406,13 +299,13 @@ async function login(event) {
    ========================================================= */
 
 async function loadDashboard() {
-
     setConnection(true, "Memuat data");
 
     const results = await Promise.allSettled([
         loadJournals(),
         loadStatistics(),
-        loadHistory()
+        loadHistory(),
+        loadAIModels(false)
     ]);
 
     const failed = results.some(
@@ -423,7 +316,6 @@ async function loadDashboard() {
         !failed,
         failed ? "Sebagian data gagal dimuat" : "Terhubung"
     );
-
 }
 
 /* =========================================================
@@ -431,9 +323,7 @@ async function loadDashboard() {
    ========================================================= */
 
 async function loadJournals() {
-
     const search = $("search-input").value.trim();
-
     const category = $("category-filter").value;
 
     const params = new URLSearchParams({
@@ -441,16 +331,10 @@ async function loadJournals() {
         offset: "0"
     });
 
-    if (search) {
-        params.set("search", search);
-    }
-
-    if (category) {
-        params.set("category", category);
-    }
+    if (search) params.set("search", search);
+    if (category) params.set("category", category);
 
     try {
-
         const result = await api(
             `/api/journals?${params.toString()}`
         );
@@ -462,7 +346,6 @@ async function loadJournals() {
         await loadCategories();
 
     } catch (error) {
-
         $("journal-list").innerHTML = `
             <div class="empty-state">
                 ${escapeHTML(error.message)}
@@ -470,9 +353,7 @@ async function loadJournals() {
         `;
 
         throw error;
-
     }
-
 }
 
 /* =========================================================
@@ -480,11 +361,9 @@ async function loadJournals() {
    ========================================================= */
 
 function renderJournals() {
-
     const container = $("journal-list");
 
     if (!journals.length) {
-
         container.innerHTML = `
             <div class="empty-state">
                 Belum ada catatan di sini.
@@ -494,19 +373,14 @@ function renderJournals() {
         `;
 
         $("list-status").textContent = "";
-
         return;
-
     }
 
     container.innerHTML = journals.map(item => {
-
         const date = item.journal_date || "";
-
         const parts = date.split("-");
 
-        const day =
-            parts.length === 3 ? parts[2] : "—";
+        const day = parts.length === 3 ? parts[2] : "—";
 
         const month = date
             ? formatDate(date, {
@@ -516,22 +390,17 @@ function renderJournals() {
             : "Tanpa tanggal";
 
         const content = item.content || "";
-
         const excerpt = content.slice(0, 280);
 
         return `
             <article class="journal-item">
-
                 <div class="journal-date">
                     <strong>${escapeHTML(day)}</strong>
                     ${escapeHTML(month)}
                 </div>
 
                 <div class="journal-content">
-
-                    <h3>
-                        ${escapeHTML(item.title)}
-                    </h3>
+                    <h3>${escapeHTML(item.title)}</h3>
 
                     <p>
                         ${escapeHTML(excerpt)}
@@ -539,7 +408,6 @@ function renderJournals() {
                     </p>
 
                     <div class="journal-meta">
-
                         ${
                             item.category
                             ? `<span class="tag">
@@ -563,9 +431,7 @@ function renderJournals() {
                                </span>`
                             : ""
                         }
-
                     </div>
-
                 </div>
 
                 <button
@@ -574,15 +440,12 @@ function renderJournals() {
                     data-edit="${escapeHTML(item.id)}"
                     aria-label="Edit catatan"
                 >···</button>
-
             </article>
         `;
-
     }).join("");
 
     $("list-status").textContent =
         `${journals.length} catatan ditampilkan`;
-
 }
 
 /* =========================================================
@@ -590,15 +453,10 @@ function renderJournals() {
    ========================================================= */
 
 async function loadCategories() {
-
-    const result = await api(
-        "/api/categories"
-    );
+    const result = await api("/api/categories");
 
     const select = $("category-filter");
-
     const current = select.value;
-
     const categories = result.categories || [];
 
     select.innerHTML = `
@@ -611,7 +469,6 @@ async function loadCategories() {
     `;
 
     select.value = current;
-
 }
 
 /* =========================================================
@@ -619,25 +476,15 @@ async function loadCategories() {
    ========================================================= */
 
 async function loadStatistics() {
+    const data = await api("/api/statistics");
 
-    const data = await api(
-        "/api/statistics"
-    );
-
-    $("stat-total").textContent =
-        data.total_journals ?? 0;
-
-    $("stat-today").textContent =
-        data.today_journals ?? 0;
-
+    $("stat-total").textContent = data.total_journals ?? 0;
+    $("stat-today").textContent = data.today_journals ?? 0;
     $("stat-categories").textContent =
         (data.categories || []).length;
 
-    $("insight-total").textContent =
-        data.total_journals ?? 0;
-
-    $("insight-today").textContent =
-        data.today_journals ?? 0;
+    $("insight-total").textContent = data.total_journals ?? 0;
+    $("insight-today").textContent = data.today_journals ?? 0;
 
     renderBreakdown(
         "category-breakdown",
@@ -649,17 +496,14 @@ async function loadStatistics() {
         data.moods || []
     );
 
-    const daily = (
-        data.daily_activity || []
-    ).slice(-12).reverse();
+    const daily = (data.daily_activity || [])
+        .slice(-12)
+        .reverse();
 
-    $("daily-activity").innerHTML =
-        daily.length
+    $("daily-activity").innerHTML = daily.length
         ? daily.map(row => `
             <div class="activity-row">
-                <span>
-                    ${escapeHTML(formatDate(row.date))}
-                </span>
+                <span>${escapeHTML(formatDate(row.date))}</span>
                 <strong>${row.count} catatan</strong>
             </div>
         `).join("")
@@ -668,23 +512,16 @@ async function loadStatistics() {
                 Belum ada aktivitas tercatat.
             </p>
         `;
-
 }
 
 function renderBreakdown(id, rows) {
-
     const target = $(id);
 
     if (!rows.length) {
-
         target.innerHTML = `
-            <p class="muted small">
-                Belum ada data.
-            </p>
+            <p class="muted small">Belum ada data.</p>
         `;
-
         return;
-
     }
 
     const max = Math.max(
@@ -693,18 +530,11 @@ function renderBreakdown(id, rows) {
     );
 
     target.innerHTML = rows.map(row => {
-
-        const width = Math.max(
-            3,
-            row.count / max * 100
-        );
+        const width = Math.max(3, row.count / max * 100);
 
         return `
             <div class="breakdown-row">
-
-                <span>
-                    ${escapeHTML(row.name || "Lainnya")}
-                </span>
+                <span>${escapeHTML(row.name || "Lainnya")}</span>
 
                 <div class="bar-track">
                     <div
@@ -714,12 +544,9 @@ function renderBreakdown(id, rows) {
                 </div>
 
                 <strong>${row.count}</strong>
-
             </div>
         `;
-
     }).join("");
-
 }
 
 /* =========================================================
@@ -727,32 +554,17 @@ function renderBreakdown(id, rows) {
    ========================================================= */
 
 function openEntry(item = null) {
-
     $("entry-form").reset();
 
-    $("entry-id").value =
-        item?.id || "";
+    $("entry-id").value = item?.id || "";
+    $("entry-title").value = item?.title || "";
+    $("entry-content").value = item?.content || "";
+    $("entry-date").value = item?.journal_date || getToday();
+    $("entry-category").value = item?.category || "Pribadi";
+    $("entry-mood").value = item?.mood || "😊";
+    $("entry-tags").value = item?.tags || "";
 
-    $("entry-title").value =
-        item?.title || "";
-
-    $("entry-content").value =
-        item?.content || "";
-
-    $("entry-date").value =
-        item?.journal_date || getToday();
-
-    $("entry-category").value =
-        item?.category || "Pribadi";
-
-    $("entry-mood").value =
-        item?.mood || "😊";
-
-    $("entry-tags").value =
-        item?.tags || "";
-
-    $("dialog-title").innerHTML =
-        item
+    $("dialog-title").innerHTML = item
         ? 'Edit <em>catatan.</em>'
         : 'Catatan <em>baru.</em>';
 
@@ -764,9 +576,7 @@ function openEntry(item = null) {
     $("entry-error").textContent = "";
 
     $("entry-dialog").showModal();
-
     $("entry-title").focus();
-
 }
 
 /* =========================================================
@@ -774,51 +584,33 @@ function openEntry(item = null) {
    ========================================================= */
 
 async function saveEntry(event) {
-
     event.preventDefault();
 
     const id = $("entry-id").value;
-
     const button = $("save-entry-button");
 
     const payload = {
-
         title: $("entry-title").value.trim(),
-
         content: $("entry-content").value.trim(),
-
         journal_date: $("entry-date").value,
-
-        category:
-            $("entry-category").value.trim() || "Pribadi",
-
+        category: $("entry-category").value.trim() || "Pribadi",
         mood: $("entry-mood").value,
-
         tags: $("entry-tags").value.trim()
-
     };
 
     if (!payload.title || !payload.content) {
-
         $("entry-error").textContent =
             "Judul dan isi catatan wajib diisi.";
-
         return;
-
     }
 
     button.disabled = true;
-
     button.textContent = "Menyimpan...";
-
     $("entry-error").textContent = "";
 
     try {
-
         const result = await api(
-            id
-                ? `/api/journals/${id}`
-                : "/api/journals",
+            id ? `/api/journals/${id}` : "/api/journals",
             {
                 method: id ? "PUT" : "POST",
                 body: JSON.stringify(payload)
@@ -834,18 +626,12 @@ async function saveEntry(event) {
         await loadDashboard();
 
     } catch (error) {
-
-        $("entry-error").textContent =
-            error.message;
+        $("entry-error").textContent = error.message;
 
     } finally {
-
         button.disabled = false;
-
         button.textContent = "Simpan catatan";
-
     }
-
 }
 
 /* =========================================================
@@ -853,9 +639,7 @@ async function saveEntry(event) {
    ========================================================= */
 
 async function deleteEntry() {
-
     const id = $("entry-id").value;
-
     if (!id) return;
 
     const confirmed = confirm(
@@ -866,16 +650,12 @@ async function deleteEntry() {
     if (!confirmed) return;
 
     const button = $("delete-entry-button");
-
     button.disabled = true;
 
     try {
-
         const result = await api(
             `/api/journals/${id}`,
-            {
-                method: "DELETE"
-            }
+            { method: "DELETE" }
         );
 
         $("entry-dialog").close();
@@ -887,16 +667,11 @@ async function deleteEntry() {
         await loadDashboard();
 
     } catch (error) {
-
-        $("entry-error").textContent =
-            error.message;
+        $("entry-error").textContent = error.message;
 
     } finally {
-
         button.disabled = false;
-
     }
-
 }
 
 /* =========================================================
@@ -904,9 +679,7 @@ async function deleteEntry() {
    ========================================================= */
 
 async function exportCSV() {
-
     try {
-
         const response = await fetch(
             `${CONFIG.API_BASE}/api/export/csv`,
             {
@@ -915,53 +688,186 @@ async function exportCSV() {
         );
 
         if (response.status === 401) {
-
             handleExpiredSession();
-
-            throw new Error(
-                "Sesi login sudah berakhir."
-            );
-
+            throw new Error("Sesi login sudah berakhir.");
         }
 
         if (!response.ok) {
-
             const data = await response.json();
-
             throw new Error(
                 data.detail || "Gagal mengunduh CSV."
             );
-
         }
 
         const blob = await response.blob();
-
         const url = URL.createObjectURL(blob);
 
         const link = document.createElement("a");
-
         link.href = url;
-
         link.download = "dika_journal.csv";
 
         document.body.appendChild(link);
-
         link.click();
-
         link.remove();
 
         URL.revokeObjectURL(url);
 
-        showToast(
-            "File CSV berhasil diunduh."
-        );
+        showToast("File CSV berhasil diunduh.");
 
     } catch (error) {
-
         showToast(error.message);
+    }
+}
 
+/* =========================================================
+   AI: MODEL SELECTION
+   ========================================================= */
+
+function getSelectedAIModel() {
+    return selectedAIModel || "AUTO";
+}
+
+function updateAIModelStatus(message) {
+    const status = $("ai-model-status");
+    if (status) {
+        status.textContent = message;
+    }
+}
+
+function saveAIModel(model) {
+    selectedAIModel = model || "AUTO";
+
+    localStorage.setItem(
+        CONFIG.MODEL_KEY,
+        selectedAIModel
+    );
+
+    updateAIModelStatus(
+        selectedAIModel === "AUTO"
+            ? "Mode AUTO aktif · Gemini memilih model secara otomatis."
+            : `Model aktif: ${selectedAIModel}`
+    );
+}
+
+function populateAIModelSelect(models) {
+    const select = $("ai-model-select");
+    if (!select) return;
+
+    const availableModels = [
+        ...new Set(
+            (models || [])
+                .filter(model => typeof model === "string")
+                .map(model => model.trim())
+                .filter(Boolean)
+        )
+    ];
+
+    const options = [
+        {
+            value: "AUTO",
+            label: "AUTO · Pemilihan otomatis"
+        },
+        ...availableModels.map(model => ({
+            value: model,
+            label: model
+        }))
+    ];
+
+    select.innerHTML = options.map(option => `
+        <option value="${escapeHTML(option.value)}">
+            ${escapeHTML(option.label)}
+        </option>
+    `).join("");
+
+    const savedModel = localStorage.getItem(CONFIG.MODEL_KEY) || "AUTO";
+
+    const isAvailable = options.some(
+        option => option.value === savedModel
+    );
+
+    if (isAvailable) {
+        select.value = savedModel;
+        selectedAIModel = savedModel;
+    } else {
+        select.value = "AUTO";
+        saveAIModel("AUTO");
     }
 
+    updateAIModelStatus(
+        selectedAIModel === "AUTO"
+            ? `AUTO aktif · ${availableModels.length} model tersedia.`
+            : `Model aktif: ${selectedAIModel}`
+    );
+}
+
+async function loadAIModels(force = false) {
+    const select = $("ai-model-select");
+    const refreshButton = $("refresh-ai-models");
+
+    if (!select) return;
+
+    if (refreshButton) {
+        refreshButton.disabled = true;
+    }
+
+    updateAIModelStatus("Mengambil daftar model dari server Gemini...");
+
+    try {
+        const path = force
+            ? "/api/ai/models?force=true"
+            : "/api/ai/models";
+
+        const result = await api(path);
+
+        const models = result.models || [];
+
+        populateAIModelSelect(models);
+
+        if (models.length === 0) {
+            updateAIModelStatus(
+                "Server belum mengembalikan daftar model. Mode AUTO tetap dipilih."
+            );
+        }
+
+    } catch (error) {
+        updateAIModelStatus(
+            `Daftar model gagal dimuat: ${error.message}`
+        );
+
+        if (!select.options.length) {
+            select.innerHTML = `
+                <option value="AUTO">
+                    AUTO · Pemilihan otomatis
+                </option>
+            `;
+        }
+
+        select.value = "AUTO";
+
+        if (selectedAIModel !== "AUTO") {
+            saveAIModel("AUTO");
+        }
+
+        throw error;
+
+    } finally {
+        if (refreshButton) {
+            refreshButton.disabled = false;
+        }
+    }
+}
+
+function handleAIModelChange() {
+    const select = $("ai-model-select");
+    if (!select) return;
+
+    saveAIModel(select.value);
+
+    showToast(
+        select.value === "AUTO"
+            ? "Model AI diatur ke AUTO."
+            : `Model AI diubah ke ${select.value}.`
+    );
 }
 
 /* =========================================================
@@ -969,47 +875,30 @@ async function exportCSV() {
    ========================================================= */
 
 async function analyzeJournals() {
-
     const button = $("analyze-button");
-
     const output = $("analysis-result");
 
     if (!journals.length) {
-
-        showToast(
-            "Belum ada jurnal untuk dianalisis."
-        );
-
+        showToast("Belum ada jurnal untuk dianalisis.");
         return;
-
     }
 
     button.disabled = true;
-
-    button.textContent =
-        "Gemini sedang menganalisis...";
+    button.textContent = "Gemini sedang menganalisis...";
 
     output.classList.remove("hidden");
-
     output.textContent =
         "Sedang menganalisis catatan jurnal. Mohon tunggu.";
 
     try {
-
         const result = await api(
             "/api/ai/analyze",
             {
                 method: "POST",
-
                 body: JSON.stringify({
-
-                    analysis_type:
-                        "Analisis keseluruhan",
-
+                    analysis_type: "Analisis keseluruhan",
                     additional: "",
-
-                    selected_model: "AUTO"
-
+                    selected_model: getSelectedAIModel()
                 })
             }
         );
@@ -1018,19 +907,14 @@ async function analyzeJournals() {
             result.answer || "Tidak ada jawaban.";
 
     } catch (error) {
-
         output.textContent =
             `Analisis belum berhasil: ${error.message}`;
 
     } finally {
-
         button.disabled = false;
-
         button.textContent =
             "✳ Analisis jurnal dengan Gemini";
-
     }
-
 }
 
 /* =========================================================
@@ -1038,13 +922,11 @@ async function analyzeJournals() {
    ========================================================= */
 
 function addChatMessage(message, type) {
-
     const element = document.createElement("div");
 
-    element.className =
-        type === "user"
-            ? "user-message"
-            : "assistant-message";
+    element.className = type === "user"
+        ? "user-message"
+        : "assistant-message";
 
     element.textContent = message;
 
@@ -1052,7 +934,6 @@ function addChatMessage(message, type) {
 
     $("chat-messages").scrollTop =
         $("chat-messages").scrollHeight;
-
 }
 
 /* =========================================================
@@ -1060,44 +941,31 @@ function addChatMessage(message, type) {
    ========================================================= */
 
 async function sendQuestion(event) {
-
     event.preventDefault();
 
     const input = $("chat-question");
-
     const question = input.value.trim();
 
     if (!question) return;
 
-    addChatMessage(
-        question,
-        "user"
-    );
-
+    addChatMessage(question, "user");
     input.value = "";
 
     const pending = document.createElement("div");
-
     pending.className = "assistant-message";
-
     pending.textContent =
         "Sedang mencari hubungan dalam catatanmu...";
 
     $("chat-messages").appendChild(pending);
 
     try {
-
         const result = await api(
             "/api/ai/chat",
             {
                 method: "POST",
-
                 body: JSON.stringify({
-
                     question,
-
-                    selected_model: "AUTO"
-
+                    selected_model: getSelectedAIModel()
                 })
             }
         );
@@ -1108,15 +976,12 @@ async function sendQuestion(event) {
         await loadHistory();
 
     } catch (error) {
-
         pending.textContent =
             `Belum berhasil: ${error.message}`;
-
     }
 
     $("chat-messages").scrollTop =
         $("chat-messages").scrollHeight;
-
 }
 
 /* =========================================================
@@ -1124,7 +989,6 @@ async function sendQuestion(event) {
    ========================================================= */
 
 async function loadHistory() {
-
     const result = await api(
         `/api/ai/history?limit=${CONFIG.AI_HISTORY_LIMIT}`
     );
@@ -1132,44 +996,34 @@ async function loadHistory() {
     const histories = result.histories || [];
 
     if (!histories.length) {
-
         $("ai-history").innerHTML = `
             <p class="muted small">
                 Belum ada riwayat percakapan.
             </p>
         `;
-
         return;
-
     }
 
-    $("ai-history").innerHTML =
-        histories.map(item => {
+    $("ai-history").innerHTML = histories.map(item => {
+        const answer = item.answer || "";
 
-            const answer =
-                item.answer || "";
+        return `
+            <article class="history-item">
+                <strong>
+                    ${escapeHTML(item.question)}
+                </strong>
 
-            return `
-                <article class="history-item">
+                <p>
+                    ${escapeHTML(answer.slice(0, 220))}
+                    ${answer.length > 220 ? "…" : ""}
+                </p>
 
-                    <strong>
-                        ${escapeHTML(item.question)}
-                    </strong>
-
-                    <p>
-                        ${escapeHTML(answer.slice(0, 220))}
-                        ${answer.length > 220 ? "…" : ""}
-                    </p>
-
-                    <span class="muted small">
-                        ${escapeHTML(item.model || "Gemini")}
-                    </span>
-
-                </article>
-            `;
-
-        }).join("");
-
+                <span class="muted small">
+                    ${escapeHTML(item.model || "Gemini")}
+                </span>
+            </article>
+        `;
+    }).join("");
 }
 
 /* =========================================================
@@ -1177,48 +1031,38 @@ async function loadHistory() {
    ========================================================= */
 
 function switchView(name) {
-
     currentView = name;
 
     document.querySelectorAll(".view").forEach(element => {
-
         element.classList.toggle(
             "active",
             element.id === `view-${name}`
         );
-
     });
 
     document.querySelectorAll(".nav-item").forEach(element => {
-
         element.classList.toggle(
             "active",
             element.dataset.view === name
         );
-
     });
 
     if (name === "insights") {
-
         loadStatistics().catch(error => {
             showToast(error.message);
         });
-
     }
 
     if (name === "assistant") {
-
         loadHistory().catch(error => {
             showToast(error.message);
         });
-
     }
 
     window.scrollTo({
         top: 0,
         behavior: "smooth"
     });
-
 }
 
 /* =========================================================
@@ -1226,59 +1070,37 @@ function switchView(name) {
    ========================================================= */
 
 function setupTheme() {
-
     const button = $("theme-button");
 
-    const saved = localStorage.getItem(
-        CONFIG.THEME_KEY
-    );
+    const saved = localStorage.getItem(CONFIG.THEME_KEY);
 
     if (saved === "light") {
-
         applyTheme("light");
-
     } else {
-
         applyTheme("dark");
-
     }
 
     button.addEventListener("click", () => {
-
         const current =
             document.documentElement.dataset.theme;
 
-        const next =
-            current === "dark" ? "light" : "dark";
+        const next = current === "dark" ? "light" : "dark";
 
         applyTheme(next);
 
-        localStorage.setItem(
-            CONFIG.THEME_KEY,
-            next
-        );
-
+        localStorage.setItem(CONFIG.THEME_KEY, next);
     });
-
 }
 
 function applyTheme(theme) {
-
-    document.documentElement.dataset.theme =
-        theme;
-
-    document.documentElement.style.colorScheme =
-        theme;
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
 
     const button = $("theme-button");
 
     if (button) {
-
-        button.textContent =
-            theme === "dark" ? "☾" : "☀";
-
+        button.textContent = theme === "dark" ? "☾" : "☀";
     }
-
 }
 
 /* =========================================================
@@ -1286,17 +1108,13 @@ function applyTheme(theme) {
    ========================================================= */
 
 function debounceSearch() {
-
     clearTimeout(searchTimer);
 
     searchTimer = setTimeout(() => {
-
         loadJournals().catch(error => {
             showToast(error.message);
         });
-
     }, 350);
-
 }
 
 /* =========================================================
@@ -1304,30 +1122,18 @@ function debounceSearch() {
    ========================================================= */
 
 function setupEvents() {
+    $("login-form").addEventListener("submit", login);
 
-    $("login-form").addEventListener(
-        "submit",
-        login
-    );
+    $("toggle-password").addEventListener("click", () => {
+        const input = $("login-password");
 
-    $("toggle-password").addEventListener(
-        "click",
-        () => {
+        input.type = input.type === "password"
+            ? "text"
+            : "password";
 
-            const input = $("login-password");
-
-            input.type =
-                input.type === "password"
-                    ? "text"
-                    : "password";
-
-            $("toggle-password").textContent =
-                input.type === "password"
-                    ? "Lihat"
-                    : "Tutup";
-
-        }
-    );
+        $("toggle-password").textContent =
+            input.type === "password" ? "Lihat" : "Tutup";
+    });
 
     $("logout-button").addEventListener(
         "click",
@@ -1359,52 +1165,33 @@ function setupEvents() {
         deleteEntry
     );
 
-    $("journal-list").addEventListener(
-        "click",
-        event => {
+    $("journal-list").addEventListener("click", event => {
+        const button = event.target.closest("[data-edit]");
+        if (!button) return;
 
-            const button =
-                event.target.closest("[data-edit]");
+        const item = journals.find(
+            row => String(row.id) === button.dataset.edit
+        );
 
-            if (!button) return;
-
-            const item = journals.find(
-                row => String(row.id) === button.dataset.edit
-            );
-
-            if (item) {
-                openEntry(item);
-            }
-
-        }
-    );
+        if (item) openEntry(item);
+    });
 
     $("search-input").addEventListener(
         "input",
         debounceSearch
     );
 
-    $("category-filter").addEventListener(
-        "change",
-        () => {
+    $("category-filter").addEventListener("change", () => {
+        loadJournals().catch(error => {
+            showToast(error.message);
+        });
+    });
 
-            loadJournals().catch(error => {
-                showToast(error.message);
-            });
-
-        }
-    );
-
-    $("refresh-button").addEventListener(
-        "click",
-        () => {
-
-            loadDashboard().catch(error => {
-                showToast(error.message);
-            });
-
-        }
-    );
+    $("refresh-button").addEventListener("click", () => {
+        loadDashboard().catch(error => {
+            showToast(error.message);
+        });
+    });
 
     $("export-button").addEventListener(
         "click",
@@ -1421,37 +1208,44 @@ function setupEvents() {
         sendQuestion
     );
 
-    document.querySelectorAll("[data-view]").forEach(
-        button => {
+    // Pemilihan model Gemini
+    if ($("ai-model-select")) {
+        $("ai-model-select").addEventListener(
+            "change",
+            handleAIModelChange
+        );
+    }
 
-            button.addEventListener(
-                "click",
-                () => switchView(button.dataset.view)
-            );
+    // Muat ulang daftar model dari backend
+    if ($("refresh-ai-models")) {
+        $("refresh-ai-models").addEventListener(
+            "click",
+            () => {
+                loadAIModels(true).catch(error => {
+                    showToast(
+                        `Gagal memuat model: ${error.message}`
+                    );
+                });
+            }
+        );
+    }
 
-        }
-    );
+    document.querySelectorAll("[data-view]").forEach(button => {
+        button.addEventListener("click", () => {
+            switchView(button.dataset.view);
+        });
+    });
 
-    document.querySelectorAll(".suggestion").forEach(
-        button => {
+    document.querySelectorAll(".suggestion").forEach(button => {
+        button.addEventListener("click", () => {
+            $("chat-question").value =
+                button.textContent.trim();
 
-            button.addEventListener(
-                "click",
-                () => {
-
-                    $("chat-question").value =
-                        button.textContent.trim();
-
-                    $("chat-question").focus();
-
-                }
-            );
-
-        }
-    );
+            $("chat-question").focus();
+        });
+    });
 
     setupTheme();
-
 }
 
 /* =========================================================
@@ -1459,26 +1253,17 @@ function setupEvents() {
    ========================================================= */
 
 async function registerServiceWorker() {
-
-    if (!("serviceWorker" in navigator)) {
-        return;
-    }
+    if (!("serviceWorker" in navigator)) return;
 
     try {
-
-        await navigator.serviceWorker.register(
-            "./sw.js"
-        );
+        await navigator.serviceWorker.register("./sw.js");
 
     } catch (error) {
-
         console.warn(
             "Service Worker registration failed:",
             error
         );
-
     }
-
 }
 
 /* =========================================================
@@ -1486,23 +1271,17 @@ async function registerServiceWorker() {
    ========================================================= */
 
 async function initialize() {
-
     setupEvents();
 
     await registerServiceWorker();
 
     if (!token) {
-
         showLogin();
-
         setConnection(false, "Belum masuk");
-
         return;
-
     }
 
     try {
-
         await api("/api/auth/me");
 
         showWorkspace();
@@ -1510,16 +1289,13 @@ async function initialize() {
         await loadDashboard();
 
     } catch (error) {
-
         logout(false);
 
         setConnection(
             false,
             "Silakan login kembali"
         );
-
     }
-
 }
 
 /* =========================================================
