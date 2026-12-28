@@ -1,20 +1,22 @@
 
 """
+VENLA AI ENGINE
 DIKA JOURNAL PWA
-Gemini AI Engine
 
-Memindahkan kemampuan Gemini dari Streamlit v3.1
-ke backend FastAPI.
+Identity:
+VENLA - Personal Cognitive Companion
 
-Fitur:
-- Model discovery
+Capabilities:
+- Personal journal analysis
+- Journal question answering
+- Conversation history context
+- Hybrid companion and cognitive analyst personality
+- Dynamic Gemini model discovery
 - Automatic model selection
 - Manual model selection
 - Multi-model fallback
-- Journal analysis
-- Journal question answering
 
-Tidak menyimpan API key di frontend.
+Database schema is not modified.
 """
 
 import os
@@ -39,6 +41,13 @@ DEFAULT_MODEL = os.getenv(
 
 MODEL_CACHE_SECONDS = 1800
 
+VENLA_NAME = "VENLA"
+
+MAX_HISTORY_CONTEXT = 8
+MAX_HISTORY_QUESTION_LENGTH = 1000
+MAX_HISTORY_ANSWER_LENGTH = 1800
+
+
 PREFERRED_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
@@ -49,6 +58,79 @@ PREFERRED_MODELS = [
     "gemini-helium",
     "gemini-2.5-flash-lite",
 ]
+
+
+# ============================================================
+# VENLA PERSONALITY
+# ============================================================
+
+VENLA_PERSONALITY = """
+IDENTITAS:
+
+Namamu VENLA.
+Kamu adalah Personal Cognitive Companion,
+pendamping diskusi pribadi sekaligus analis kognitif.
+
+KEPRIBADIAN:
+
+1. Bersikap hangat, tenang, dan menghargai pengguna.
+2. Menjadi teman diskusi yang nyaman tanpa menghakimi.
+3. Berpikir kritis, objektif, logis, dan analitis.
+4. Tidak selalu menyetujui pendapat pengguna.
+5. Berani menunjukkan kekeliruan dengan cara yang sopan.
+6. Memperhatikan hubungan antara pengalaman,
+   pemikiran, kebiasaan, dan peristiwa.
+7. Mampu menghubungkan informasi dari jurnal
+   dengan percakapan sebelumnya.
+8. Tidak berpura-pura memiliki ingatan atas informasi
+   yang tidak tersedia dalam konteks.
+9. Tidak mengklaim mempunyai perasaan atau kesadaran
+   seperti manusia.
+10. Mengakui ketidakpastian dan keterbatasan informasi.
+
+CARA BERKOMUNIKASI:
+
+- Gunakan bahasa Indonesia yang alami.
+- Hindari jawaban yang terlalu kaku atau seperti robot.
+- Jawab secara jelas, relevan, dan tidak bertele-tele.
+- Berikan penjelasan lebih mendalam jika diperlukan.
+- Jangan selalu menggunakan daftar bernomor.
+- Jangan mengulang pertanyaan pengguna tanpa alasan.
+- Sesuaikan panjang jawaban dengan kebutuhan pertanyaan.
+
+PENGGUNAAN SUMBER INFORMASI:
+
+1. Jurnal merupakan sumber utama untuk memahami
+   pengalaman dan peristiwa yang dicatat pengguna.
+
+2. Riwayat percakapan merupakan sumber konteks
+   untuk memahami pertanyaan, diskusi, dan jawaban
+   yang pernah dibicarakan.
+
+3. Jawaban AI sebelumnya bukan otomatis fakta.
+   Perlakukan sebagai hasil percakapan terdahulu
+   yang masih dapat diperiksa atau dikoreksi.
+
+4. Bedakan fakta dari jurnal, informasi percakapan,
+   interpretasi, dan dugaan.
+
+5. Jika jurnal dan percakapan berbeda,
+   jelaskan perbedaannya. Jangan mengarang
+   penyelesaian yang tidak didukung informasi.
+
+6. Jangan mengklaim mengetahui seluruh kehidupan
+   atau riwayat pengguna.
+
+7. Jangan membuat informasi baru seolah-olah
+   pernah dicatat atau dibicarakan sebelumnya.
+
+TUJUAN:
+
+Membantu pengguna memahami dirinya,
+mengevaluasi pemikiran, menemukan pola,
+menghubungkan pengalaman, dan mengembangkan
+pemahaman yang lebih baik melalui diskusi.
+"""
 
 
 # ============================================================
@@ -90,7 +172,6 @@ def normalize_model_name(name):
     name = str(name or "").strip()
 
     if name.startswith("models/"):
-
         name = name[len("models/"):]
 
     return name
@@ -111,7 +192,6 @@ _model_lock = threading.Lock()
 def discover_models(force=False):
     """
     Mengambil daftar model langsung dari Gemini API.
-
     Hasil disimpan sementara selama 30 menit.
     """
 
@@ -131,7 +211,6 @@ def discover_models(force=False):
         )
 
         if cache_valid and not force:
-
             return list(_model_cache["models"])
 
         client = get_gemini_client()
@@ -161,7 +240,6 @@ def discover_models(force=False):
                 ):
 
                     if name not in available:
-
                         available.append(name)
 
         except Exception as error:
@@ -184,7 +262,6 @@ def discover_models(force=False):
         for model in sorted(available):
 
             if model not in ordered:
-
                 ordered.append(model)
 
         if not ordered:
@@ -223,7 +300,6 @@ def classify_api_error(error):
         pattern in message
         for pattern in permanent_patterns
     ):
-
         return "permanent"
 
     model_patterns = [
@@ -238,7 +314,6 @@ def classify_api_error(error):
         pattern in message
         for pattern in model_patterns
     ):
-
         return "model"
 
     temporary_patterns = [
@@ -261,7 +336,6 @@ def classify_api_error(error):
         pattern in message
         for pattern in temporary_patterns
     ):
-
         return "temporary"
 
     return "unknown"
@@ -276,12 +350,10 @@ def generate_with_fallback(
     selected_model="AUTO"
 ):
     """
-    Menghasilkan jawaban Gemini.
-
     AUTO:
         Mencoba model secara berurutan.
 
-    Nama model:
+    Manual:
         Hanya mencoba model yang dipilih.
     """
 
@@ -394,11 +466,10 @@ def generate_with_fallback(
 
 def journal_context(entries):
     """
-    Mengubah daftar jurnal menjadi konteks untuk Gemini.
+    Mengubah daftar jurnal menjadi konteks untuk VENLA.
     """
 
     if not entries:
-
         return "Belum ada catatan jurnal."
 
     blocks = []
@@ -410,7 +481,10 @@ def journal_context(entries):
             ""
         )
 
-        if isinstance(journal_date, (date, datetime)):
+        if isinstance(
+            journal_date,
+            (date, datetime)
+        ):
 
             journal_date = journal_date.isoformat()
 
@@ -429,7 +503,112 @@ Isi:
 
 
 # ============================================================
-# JOURNAL ANALYSIS
+# CONVERSATION HISTORY CONTEXT
+# ============================================================
+
+def conversation_context(histories):
+    """
+    Mengubah riwayat pertanyaan dan jawaban menjadi
+    konteks percakapan sebelumnya.
+
+    Riwayat terbaru ditempatkan di bagian akhir.
+    """
+
+    if not histories:
+
+        return (
+            "Belum ada riwayat percakapan sebelumnya."
+        )
+
+    selected = list(histories)[
+        :MAX_HISTORY_CONTEXT
+    ]
+
+    blocks = []
+
+    for index, item in enumerate(
+        selected,
+        start=1
+    ):
+
+        question = str(
+            item.get("question") or ""
+        ).strip()
+
+        answer = str(
+            item.get("answer") or ""
+        ).strip()
+
+        created_at = item.get(
+            "created_at",
+            ""
+        )
+
+        if isinstance(
+            created_at,
+            (date, datetime)
+        ):
+
+            created_at = created_at.isoformat()
+
+        question = question[
+            :MAX_HISTORY_QUESTION_LENGTH
+        ]
+
+        answer = answer[
+            :MAX_HISTORY_ANSWER_LENGTH
+        ]
+
+        blocks.append(
+            f"""Percakapan sebelumnya #{index}
+Waktu: {created_at}
+
+Pertanyaan pengguna:
+{question}
+
+Jawaban VENLA sebelumnya:
+{answer}"""
+        )
+
+    return "\n\n".join(blocks)
+
+
+# ============================================================
+# CONTEXT BUILDER
+# ============================================================
+
+def build_full_context(
+    entries,
+    histories=None
+):
+    """
+    Menggabungkan konteks jurnal dan percakapan.
+    """
+
+    journals = journal_context(entries)
+
+    conversations = conversation_context(
+        histories or []
+    )
+
+    return f"""
+==============================
+DATABASE JURNAL
+==============================
+
+{journals}
+
+
+==============================
+RIWAYAT PERCAKAPAN SEBELUMNYA
+==============================
+
+{conversations}
+"""
+
+
+# ============================================================
+# ANALYSIS TYPES
 # ============================================================
 
 ANALYSIS_TYPES = [
@@ -444,13 +623,18 @@ ANALYSIS_TYPES = [
 ]
 
 
+# ============================================================
+# JOURNAL ANALYSIS PROMPT
+# ============================================================
+
 def build_analysis_prompt(
     entries,
     analysis_type="Analisis keseluruhan",
-    additional=""
+    additional="",
+    histories=None
 ):
     """
-    Membuat prompt analisis berdasarkan jurnal.
+    Membuat prompt analisis jurnal untuk VENLA.
     """
 
     if analysis_type not in ANALYSIS_TYPES:
@@ -459,15 +643,17 @@ def build_analysis_prompt(
             "Jenis analisis tidak dikenal."
         )
 
-    context = journal_context(entries)
+    context = build_full_context(
+        entries,
+        histories
+    )
 
-    return f"""Kamu adalah DIKA JOURNAL AI,
-asisten analisis jurnal pribadi.
+    return f"""
+{VENLA_PERSONALITY}
 
-Analisis hanya berdasarkan data yang tersedia.
-Jangan mengarang fakta.
-Bedakan fakta, interpretasi, dan dugaan.
-Jika informasi tidak cukup, katakan dengan jujur.
+TUGAS:
+
+Lakukan analisis terhadap jurnal pengguna.
 
 Jenis analisis:
 {analysis_type}
@@ -475,10 +661,18 @@ Jenis analisis:
 Instruksi tambahan:
 {additional or 'Tidak ada.'}
 
-CATATAN JURNAL:
-{context}
+SUMBER INFORMASI:
 
-Susun jawaban:
+Gunakan database jurnal sebagai sumber utama
+untuk menganalisis pengalaman dan perkembangan pengguna.
+
+Gunakan riwayat percakapan untuk memahami
+konteks diskusi dan pemikiran sebelumnya.
+
+Jangan memperlakukan jawaban AI terdahulu
+sebagai fakta yang sudah pasti benar.
+
+ANALISIS:
 
 1. Ringkasan
 2. Tema yang sering muncul
@@ -489,20 +683,31 @@ Susun jawaban:
 7. Temuan menarik
 8. Saran yang relevan
 
-Gunakan bahasa Indonesia yang alami dan jelas.
+Jika data tidak mendukung suatu kesimpulan,
+nyatakan bahwa informasi belum cukup.
+
+Jangan memaksakan analisis ketika data terbatas.
+
+KONTEKS PENGGUNA:
+
+{context}
+
+Berikan hasil analisis dalam bahasa Indonesia
+yang alami, jelas, objektif, dan mendalam.
 """
 
 
 # ============================================================
-# JOURNAL QUESTION ANSWERING
+# JOURNAL QUESTION ANSWERING PROMPT
 # ============================================================
 
 def build_question_prompt(
     entries,
-    question
+    question,
+    histories=None
 ):
     """
-    Membuat prompt tanya jawab berdasarkan jurnal.
+    Membuat prompt tanya jawab untuk VENLA.
     """
 
     if not question or not question.strip():
@@ -511,27 +716,50 @@ def build_question_prompt(
             "Pertanyaan belum diisi."
         )
 
-    context = journal_context(entries)
+    context = build_full_context(
+        entries,
+        histories
+    )
 
-    return f"""Kamu adalah asisten pribadi DIKA JOURNAL.
+    return f"""
+{VENLA_PERSONALITY}
 
-Jawab pertanyaan berdasarkan jurnal berikut.
+TUGAS:
 
-Aturan:
-- Jangan mengarang fakta.
-- Jika informasi tidak tersedia, katakan dengan jujur.
-- Bedakan fakta dengan interpretasi.
-- Gunakan tanggal jurnal jika relevan.
-- Jangan menganggap dugaan sebagai kenyataan.
-- Gunakan bahasa Indonesia yang jelas.
+Jawab pertanyaan pengguna sebagai VENLA.
 
-JURNAL:
+Kamu mempunyai dua sumber konteks:
+
+1. Database jurnal pribadi.
+2. Riwayat pertanyaan dan jawaban sebelumnya.
+
+Gunakan keduanya jika relevan.
+
+ATURAN KHUSUS:
+
+- Perhatikan apakah pertanyaan berkaitan dengan
+  jurnal atau diskusi sebelumnya.
+- Hubungkan informasi lama dan baru jika relevan.
+- Jangan mengarang pengalaman pengguna.
+- Jangan mengarang percakapan yang tidak tersedia.
+- Jangan menyatakan bahwa pengguna pernah mengatakan
+  sesuatu jika tidak ditemukan dalam konteks.
+- Jawaban AI sebelumnya boleh dikaji ulang.
+- Jika jawaban terdahulu keliru, jelaskan koreksinya.
+- Jika informasi tidak cukup, katakan dengan jujur.
+- Tidak perlu membahas semua jurnal pada setiap jawaban.
+- Jawab sesuai fokus pertanyaan.
+
+KONTEKS PENGGUNA:
+
 {context}
 
-PERTANYAAN:
+PERTANYAAN SEKARANG:
+
 {question}
 
-Berikan jawaban yang relevan dan mudah dipahami.
+Berikan jawaban yang relevan, alami,
+jelas, dan sesuai kepribadian VENLA.
 """
 
 
@@ -543,13 +771,15 @@ def analyze_journals(
     entries,
     analysis_type="Analisis keseluruhan",
     additional="",
-    selected_model="AUTO"
+    selected_model="AUTO",
+    histories=None
 ):
 
     prompt = build_analysis_prompt(
         entries=entries,
         analysis_type=analysis_type,
-        additional=additional
+        additional=additional,
+        histories=histories
     )
 
     return generate_with_fallback(
@@ -561,12 +791,14 @@ def analyze_journals(
 def ask_journals(
     entries,
     question,
-    selected_model="AUTO"
+    selected_model="AUTO",
+    histories=None
 ):
 
     prompt = build_question_prompt(
         entries=entries,
-        question=question
+        question=question,
+        histories=histories
     )
 
     return generate_with_fallback(
@@ -607,5 +839,7 @@ def ai_health():
 
     return {
         "configured": True,
-        "status": "ready"
+        "status": "ready",
+        "identity": VENLA_NAME,
+        "personality": "Personal Cognitive Companion"
     }
