@@ -1425,3 +1425,139 @@ textarea {
     }
 
 }
+
+/* =====================================================
+   LIGHT THEME — DIKA JOURNAL
+   Tema gelap tetap menjadi default.
+   ===================================================== */
+
+html[data-theme="light"] {
+    color-scheme: light;
+
+    --bg: #f3f4ef;
+    --bg-secondary: #e9ece4;
+    --paper: #ffffff;
+    --paper-hover: #f1f3ed;
+
+    --ink: #252a23;
+    --muted: #747b70;
+    --muted-light: #596154;
+
+    --line: #dce1d6;
+
+    --accent: #627b4e;
+    --accent-hover: #4e663c;
+    --accent-soft: #e5ebdf;
+
+    --danger: #bd5147;
+    --success: #4e8755;
+
+    --shadow: 0 20px 60px rgba(40, 50, 35, .10);
+}
+
+html[data-theme="light"],
+html[data-theme="light"] body {
+    background: var(--bg);
+    color: var(--ink);
+    color-scheme: light;
+}
+
+html[data-theme="light"] .topbar {
+    background: rgba(255, 255, 255, .96);
+    border-bottom-color: var(--line);
+}
+
+html[data-theme="light"] .brand-mark {
+    background: var(--accent);
+    color: #ffffff;
+}
+
+html[data-theme="light"] .login-card,
+html[data-theme="light"] .entry-dialog,
+html[data-theme="light"] .journal-item,
+html[data-theme="light"] .stat-card,
+html[data-theme="light"] .insight-card,
+html[data-theme="light"] .assistant-panel,
+html[data-theme="light"] .history-item {
+    background-color: var(--paper);
+    color: var(--ink);
+    border-color: var(--line);
+}
+
+html[data-theme="light"] input,
+html[data-theme="light"] textarea,
+html[data-theme="light"] select {
+    background-color: #ffffff;
+    color: var(--ink);
+    border-color: var(--line);
+}
+
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder {
+    color: #92998c;
+}
+
+html[data-theme="light"] .icon-button {
+    color: var(--ink);
+    border-color: var(--line);
+}
+
+html[data-theme="light"] .icon-button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+html[data-theme="light"] .nav-item {
+    color: var(--muted);
+}
+
+html[data-theme="light"] .nav-item.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+html[data-theme="light"] .bar-track {
+    background: #e5e9e0;
+}
+
+html[data-theme="light"] .bar-fill {
+    background: var(--accent);
+}
+
+html[data-theme="light"] .tag {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+html[data-theme="light"] .mobile-nav {
+    background: rgba(255, 255, 255, .97);
+    border-top-color: var(--line);
+}
+
+html[data-theme="light"] .entry-dialog::backdrop {
+    background: rgba(30, 35, 28, .40);
+}
+
+html[data-theme="light"] .entry-dialog {
+    background: var(--paper);
+    color: var(--ink);
+}
+
+html[data-theme="light"] .user-message {
+    background: var(--accent-soft);
+    color: var(--ink);
+}
+
+html[data-theme="light"] .assistant-message {
+    background: var(--paper);
+    color: var(--ink);
+    border-color: var(--line);
+}
+
+html[data-theme="light"] .activity-row {
+    border-bottom-color: var(--line);
+}
+
+html[data-theme="light"] .login-foot {
+    border-top-color: var(--line);
+}
