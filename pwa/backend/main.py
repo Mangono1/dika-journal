@@ -2,17 +2,17 @@
 """
 DIKA JOURNAL PWA
 FastAPI Backend
-Version: 1.0.1
+Version: 1.0.2
 
 Menghubungkan:
 - Frontend PWA
 - Neon PostgreSQL
 - Authentication
-- Gemini AI
+- VENLA AI
 - Journal Management
 - Statistics
 - CSV Export
-- AI History
+- AI History and Conversation Context
 
 Database menggunakan tabel yang sudah ada.
 Tidak menjalankan migrasi atau create_all().
@@ -56,9 +56,6 @@ from sqlalchemy.orm import Session
 # VERCEL IMPORT CONFIGURATION
 # ============================================================
 
-# Root Directory Vercel adalah pwa/backend.
-# Karena itu, modul diimpor langsung tanpa tanda titik.
-
 from database import get_db, test_connection
 from models import Journal, AIHistory
 
@@ -77,7 +74,7 @@ import ai
 # ============================================================
 
 APP_NAME = "DIKA JOURNAL PWA"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -85,7 +82,7 @@ logger = logging.getLogger("dika_journal")
 
 app = FastAPI(
     title=APP_NAME,
-    description="Personal Journal API with Gemini AI",
+    description="Personal Journal API with VENLA AI",
     version=APP_VERSION
 )
 
@@ -277,6 +274,10 @@ def serialize_ai_history(item):
     }
 
 
+# ============================================================
+# JOURNAL CONTEXT
+# ============================================================
+
 def get_journal_context(db: Session):
 
     statement = (
@@ -307,6 +308,56 @@ def get_journal_context(db: Session):
 
 
 # ============================================================
+# VENLA CONVERSATION MEMORY
+# ============================================================
+
+def get_ai_history_context(
+    db: Session,
+    limit: int = 8
+):
+    """
+    Mengambil riwayat percakapan AI sebelumnya.
+
+    Riwayat diambil dari tabel AIHistory yang sudah ada.
+    Tidak membuat tabel baru.
+
+    Urutan:
+    - Database mengambil riwayat terbaru dahulu.
+    - Kemudian dibalik agar konteks tersusun lama ke baru.
+
+    Riwayat saat ini belum tersimpan ketika fungsi ini
+    dipanggil, sehingga tidak terjadi pengulangan jawaban.
+    """
+
+    statement = (
+        select(AIHistory)
+        .order_by(
+            desc(AIHistory.id)
+        )
+        .limit(limit)
+    )
+
+    history_items = db.execute(
+        statement
+    ).scalars().all()
+
+    histories = []
+
+    for item in reversed(history_items):
+
+        histories.append({
+            "question": item.question or "",
+            "answer": item.answer or "",
+            "created_at": (
+                item.created_at.isoformat()
+                if item.created_at else None
+            )
+        })
+
+    return histories
+
+
+# ============================================================
 # ROOT
 # ============================================================
 
@@ -317,7 +368,8 @@ def root():
         "application": APP_NAME,
         "version": APP_VERSION,
         "status": "running",
-        "message": "DIKA JOURNAL API is ready."
+        "ai_identity": "VENLA",
+        "message": "DIKA JOURNAL API with VENLA is ready."
     }
 
 
@@ -836,13 +888,20 @@ def analyze_journals(
             detail="Belum ada jurnal untuk dianalisis."
         )
 
+    # Ambil percakapan lama sebelum menyimpan hasil baru.
+    histories = get_ai_history_context(
+        db,
+        limit=8
+    )
+
     try:
 
         result = ai.analyze_journals(
             entries=entries,
             analysis_type=data.analysis_type,
             additional=data.additional,
-            selected_model=data.selected_model
+            selected_model=data.selected_model,
+            histories=histories
         )
 
         history = save_ai_result(
@@ -860,7 +919,9 @@ def analyze_journals(
             "model": result["model"],
             "mode": result["mode"],
             "attempts": result["attempts"],
-            "history_id": history.id
+            "history_id": history.id,
+            "ai_identity": "VENLA",
+            "history_context_used": len(histories)
         }
 
     except ValueError as error:
@@ -875,12 +936,12 @@ def analyze_journals(
         db.rollback()
 
         logger.exception(
-            "Journal AI analysis failed"
+            "VENLA journal analysis failed"
         )
 
         raise HTTPException(
             status_code=503,
-            detail="Analisis Gemini gagal. Silakan coba lagi."
+            detail="Analisis VENLA gagal. Silakan coba lagi."
         )
 
 
@@ -904,12 +965,19 @@ def ask_journals(
             detail="Belum ada jurnal untuk ditanyakan."
         )
 
+    # Ambil percakapan lama sebelum menyimpan jawaban baru.
+    histories = get_ai_history_context(
+        db,
+        limit=8
+    )
+
     try:
 
         result = ai.ask_journals(
             entries=entries,
             question=data.question,
-            selected_model=data.selected_model
+            selected_model=data.selected_model,
+            histories=histories
         )
 
         history = save_ai_result(
@@ -924,7 +992,9 @@ def ask_journals(
             "model": result["model"],
             "mode": result["mode"],
             "attempts": result["attempts"],
-            "history_id": history.id
+            "history_id": history.id,
+            "ai_identity": "VENLA",
+            "history_context_used": len(histories)
         }
 
     except ValueError as error:
@@ -939,12 +1009,12 @@ def ask_journals(
         db.rollback()
 
         logger.exception(
-            "Journal AI question failed"
+            "VENLA journal question failed"
         )
 
         raise HTTPException(
             status_code=503,
-            detail="Gemini gagal menjawab. Silakan coba lagi."
+            detail="VENLA gagal menjawab. Silakan coba lagi."
         )
 
 
@@ -1051,6 +1121,14 @@ def startup_event():
         "%s version %s starting",
         APP_NAME,
         APP_VERSION
+    )
+
+    logger.info(
+        "AI identity: VENLA"
+    )
+
+    logger.info(
+        "Conversation memory: enabled, maximum 8 records"
     )
 
     # Tidak membuat atau mengubah tabel database.
