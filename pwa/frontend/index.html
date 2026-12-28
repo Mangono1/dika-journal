@@ -255,6 +255,38 @@
           </div>
 
           <div class="assistant-card">
+
+            <!-- PEMILIHAN MODEL GEMINI -->
+            <div class="ai-model-panel">
+              <div class="ai-model-heading">
+                <div>
+                  <span class="eyebrow">PENGATURAN KECERDASAN</span>
+                  <strong>Model AI yang digunakan</strong>
+                  <p class="muted small">
+                    Pilih model Gemini untuk percakapan dan analisis jurnal.
+                  </p>
+                </div>
+
+                <button
+                  id="refresh-ai-models"
+                  class="secondary-button"
+                  type="button"
+                  title="Muat ulang daftar model"
+                  aria-label="Muat ulang daftar model Gemini"
+                >↻</button>
+              </div>
+
+              <label for="ai-model-select">Pilih model Gemini</label>
+
+              <select id="ai-model-select" aria-label="Pilih model Gemini">
+                <option value="AUTO">AUTO · Pemilihan otomatis</option>
+              </select>
+
+              <p id="ai-model-status" class="muted small" role="status">
+                Menunggu daftar model Gemini...
+              </p>
+            </div>
+
             <div class="assistant-intro">
               <span class="ai-symbol">✳</span>
               <div>
