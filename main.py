@@ -1,1123 +1,1367 @@
 
 import os
-import html
-import secrets
-from datetime import datetime, timezone
+import hmac
+from datetime import datetime, date, timezone
+from contextlib import contextmanager
 
-from fastapi import FastAPI, Request, Form, Depends, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
-from starlette.middleware.sessions import SessionMiddleware
+import streamlit as st
+import pandas as pd
 
-from sqlalchemy import create_engine, String, Text, DateTime, Integer, select, or_, desc
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session, sessionmaker
+from sqlalchemy import (
+    create_engine, Column, Integer, String, Text,
+    DateTime, Date, select, desc
+)
+from sqlalchemy.orm import declarative_base, sessionmaker
+from google import genai
 
-# ==========================================
-# DIKA JOURNAL - CONFIGURATION
-# ==========================================
+
+# ============================================================
+# DIKA JOURNAL v3 - MULTI MODEL AI
+# ============================================================
+
+st.set_page_config(
+    page_title="DIKA JOURNAL",
+    page_icon="📔",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
 APP_NAME = "DIKA JOURNAL"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+APP_VERSION = "3.0.0"
 
-DATABASE_URL = os.getenv("DATABASE_URL", "")
-APP_SECRET_KEY = os.getenv("APP_SECRET_KEY", "")
+Base = declarative_base()
 
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL belum diatur!")
 
-if not APP_SECRET_KEY:
-    raise RuntimeError("APP_SECRET_KEY belum diatur!")
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgres://", "postgresql+psycopg://", 1
-    )
-elif DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgresql://", "postgresql+psycopg://", 1
-    )
+def config(key, default=None):
+    try:
+        if key in st.secrets:
+            return st.secrets[key]
+    except Exception:
+        pass
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_recycle=300
+    return os.getenv(key, default)
+
+
+DATABASE_URL = config("DATABASE_URL")
+JOURNAL_PASSWORD = config("JOURNAL_PASSWORD")
+GEMINI_API_KEY = config("GEMINI_API_KEY")
+
+DEFAULT_MODEL = config(
+    "GEMINI_MODEL",
+    "gemini-3.5-flash-lite"
 )
 
-SessionLocal = sessionmaker(
-    bind=engine,
-    autoflush=False,
-    autocommit=False
-)
-
-app = FastAPI(title=APP_NAME)
-
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=APP_SECRET_KEY,
-    same_site="lax",
-    https_only=True
-)
+# Model pilihan manual tambahan.
+# Model yang tidak tersedia akan diabaikan.
+PREFERRED_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3-flash",
+    "gemini-helium",
+    "gemini-2.5-flash-lite"
+]
 
 
-# ==========================================
+# ============================================================
 # DATABASE
-# ==========================================
-
-class Base(DeclarativeBase):
-    pass
-
+# ============================================================
 
 class Journal(Base):
-    __tablename__ = "journal_entries"
+    __tablename__ = "journals"
 
-    id: Mapped[int] = mapped_column(
-        Integer, primary_key=True, index=True
-    )
-
-    title: Mapped[str] = mapped_column(
-        String(200), default="Tanpa judul"
-    )
-
-    content: Mapped[str] = mapped_column(Text)
-
-    category: Mapped[str] = mapped_column(
-        String(100), default="Pribadi"
-    )
-
-    tags: Mapped[str] = mapped_column(
-        String(500), default=""
-    )
-
-    mood: Mapped[str] = mapped_column(
-        String(50), default=""
-    )
-
-    created_at: Mapped[datetime] = mapped_column(
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(250), nullable=False)
+    content = Column(Text, nullable=False)
+    category = Column(String(100), default="Pribadi")
+    mood = Column(String(100), default="😊")
+    tags = Column(Text, default="")
+    journal_date = Column(Date, default=date.today)
+    created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc)
     )
 
 
 class AIHistory(Base):
     __tablename__ = "ai_history"
 
-    id: Mapped[int] = mapped_column(
-        Integer, primary_key=True
-    )
-
-    question: Mapped[str] = mapped_column(Text)
-
-    answer: Mapped[str] = mapped_column(Text)
-
-    created_at: Mapped[datetime] = mapped_column(
+    id = Column(Integer, primary_key=True, index=True)
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=False)
+    model = Column(String(150), default="")
+    mode = Column(String(50), default="Automatic")
+    created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
     )
 
 
-@app.on_event("startup")
-def initialize_database():
+@st.cache_resource
+def get_engine(url):
+    if url.startswith("postgres://"):
+        url = url.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
+    elif url.startswith("postgresql://"):
+        url = url.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        connect_args={"connect_timeout": 15}
+    )
+
+
+@st.cache_resource
+def get_session_factory(url):
+    engine = get_engine(url)
     Base.metadata.create_all(bind=engine)
 
+    return sessionmaker(
+        bind=engine,
+        autoflush=False,
+        autocommit=False
+    )
 
-def get_db():
-    db = SessionLocal()
+
+@contextmanager
+def db_session():
+    factory = get_session_factory(DATABASE_URL)
+    db = factory()
+
     try:
         yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
 
-# ==========================================
-# SECURITY
-# ==========================================
+# ============================================================
+# GEMINI CLIENT
+# ============================================================
 
-def authenticated(request: Request):
-    return request.session.get("logged_in") is True
-
-
-def csrf_token(request: Request):
-    if "csrf" not in request.session:
-        request.session["csrf"] = secrets.token_urlsafe(32)
-    return request.session["csrf"]
+@st.cache_resource
+def get_gemini_client(api_key):
+    return genai.Client(api_key=api_key)
 
 
-def verify_csrf(request: Request, token: str):
-    expected = request.session.get("csrf", "")
+def normalize_model_name(name):
+    name = str(name or "").strip()
 
-    if not expected or not secrets.compare_digest(
-        expected, token
-    ):
-        raise HTTPException(403, "Token keamanan tidak valid.")
+    if name.startswith("models/"):
+        name = name[len("models/"):]
 
-
-def escape(value):
-    return html.escape(str(value or ""))
+    return name
 
 
-def require_login(request: Request):
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
-    return None
-
-
-# ==========================================
-# HTML INTERFACE
-# ==========================================
-
-def layout(request: Request, content: str, title="DIKA JOURNAL"):
-    nav = ""
-
-    if authenticated(request):
-        token = csrf_token(request)
-        nav = f"""
-        <nav>
-            <a href="/">Beranda</a>
-            <a href="/history">Riwayat AI</a>
-            <form method="post" action="/logout">
-                <input type="hidden" name="csrf" value="{token}">
-                <button>Keluar</button>
-            </form>
-        </nav>
-        """
-
-    return f"""
-    <!DOCTYPE html>
-    <html lang="id">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport"
-              content="width=device-width, initial-scale=1">
-
-        <meta name="theme-color" content="#173d2e">
-
-        <title>{escape(title)}</title>
-
-        <link rel="manifest" href="/manifest.json">
-
-        <style>
-        * {{ box-sizing: border-box; }}
-
-        body {{
-            margin: 0;
-            background: #f3f6f2;
-            color: #24352b;
-            font-family: Arial, sans-serif;
-        }}
-
-        header {{
-            background: #173d2e;
-            color: white;
-            padding: 17px 5%;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-        }}
-
-        header a {{
-            color: white;
-            text-decoration: none;
-            margin-right: 12px;
-        }}
-
-        header button {{
-            background: transparent;
-            color: white;
-            border: 0;
-            cursor: pointer;
-        }}
-
-        main {{
-            max-width: 950px;
-            margin: 30px auto;
-            padding: 0 16px;
-        }}
-
-        .card {{
-            background: white;
-            border-radius: 13px;
-            padding: 22px;
-            margin-bottom: 18px;
-            box-shadow: 0 3px 12px #00000009;
-        }}
-
-        h1 {{ font-size: 28px; }}
-        h2 {{ font-size: 21px; }}
-
-        input, textarea, select {{
-            width: 100%;
-            padding: 13px;
-            border: 1px solid #d8e0d8;
-            border-radius: 8px;
-            margin: 7px 0 15px;
-            font-size: 15px;
-        }}
-
-        textarea {{
-            min-height: 180px;
-            resize: vertical;
-        }}
-
-        label {{
-            font-weight: bold;
-            font-size: 14px;
-        }}
-
-        .btn {{
-            display: inline-block;
-            background: #246348;
-            color: white;
-            border: none;
-            padding: 12px 18px;
-            border-radius: 8px;
-            cursor: pointer;
-            text-decoration: none;
-            font-size: 14px;
-        }}
-
-        .btn-danger {{
-            background: #a33d3d;
-        }}
-
-        .muted {{
-            color: #77847b;
-            font-size: 13px;
-        }}
-
-        .entry {{
-            border-bottom: 1px solid #e5eae5;
-            padding: 15px 0;
-        }}
-
-        .entry:last-child {{
-            border-bottom: none;
-        }}
-
-        .entry-content {{
-            white-space: pre-wrap;
-            line-height: 1.7;
-            overflow-wrap: anywhere;
-        }}
-
-        .tag {{
-            color: #246348;
-            font-size: 12px;
-        }}
-
-        .result {{
-            white-space: pre-wrap;
-            line-height: 1.8;
-            overflow-wrap: anywhere;
-        }}
-
-        .grid {{
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 12px;
-        }}
-
-        footer {{
-            text-align: center;
-            padding: 30px;
-            color: #829087;
-            font-size: 12px;
-        }}
-
-        @media(max-width:600px) {{
-            .grid {{ grid-template-columns: 1fr; }}
-            h1 {{ font-size: 24px; }}
-            header {{ padding: 15px; }}
-        }}
-        </style>
-    </head>
-
-    <body>
-
-    <header>
-        <strong>DIKA JOURNAL</strong>
-        {nav}
-    </header>
-
-    <main>
-        {content}
-    </main>
-
-    <footer>
-        DIKA JOURNAL · Catatan kecil, jejak perjalanan.
-    </footer>
-
-    </body>
-    </html>
+def discover_models(force=False):
+    """
+    Mengambil daftar model langsung dari Gemini API.
+    Hanya model yang mendukung generateContent yang digunakan.
     """
 
+    if not GEMINI_API_KEY:
+        return []
 
-# ==========================================
-# LOGIN
-# ==========================================
+    if force:
+        st.cache_data.clear()
 
-@app.get("/login", response_class=HTMLResponse)
-def login_page(request: Request):
-
-    token = csrf_token(request)
-
-    content = f"""
-    <div class="card">
-        <h1>Selamat Datang</h1>
-        <p>Masuk ke DIKA JOURNAL.</p>
-
-        <form method="post" action="/login">
-
-            <input type="hidden" name="csrf"
-                   value="{token}">
-
-            <label>Password</label>
-
-            <input type="password" name="password"
-                   required autofocus>
-
-            <button class="btn">Masuk</button>
-
-        </form>
-    </div>
-    """
-
-    return layout(request, content, "Login")
+    return _discover_models_cached(GEMINI_API_KEY)
 
 
-@app.post("/login")
-def login(
-    request: Request,
-    password: str = Form(...),
-    csrf: str = Form(...)
-):
+@st.cache_data(ttl=1800, show_spinner=False)
+def _discover_models_cached(api_key):
+    client = get_gemini_client(api_key)
+    available = []
 
-    verify_csrf(request, csrf)
+    try:
+        for model in client.models.list():
+            name = normalize_model_name(
+                getattr(model, "name", "")
+            )
 
-    correct = os.getenv("JOURNAL_PASSWORD", "")
+            actions = (
+                getattr(model, "supported_actions", None)
+                or []
+            )
 
-    if not correct:
-        raise HTTPException(
-            503, "JOURNAL_PASSWORD belum diatur."
+            if not name:
+                continue
+
+            if "generateContent" not in actions:
+                continue
+
+            available.append(name)
+
+    except Exception as error:
+        raise RuntimeError(
+            f"Gagal mengambil daftar model Gemini: {error}"
         )
 
-    if not secrets.compare_digest(password, correct):
-        raise HTTPException(401, "Password salah.")
+    # Prioritaskan model dari daftar pilihan pengguna.
+    ordered = []
 
-    request.session.clear()
-    request.session["logged_in"] = True
-    csrf_token(request)
+    for preferred in PREFERRED_MODELS:
+        if preferred in available:
+            ordered.append(preferred)
 
-    return RedirectResponse("/", status_code=303)
+    for model in sorted(available):
+        if model not in ordered:
+            ordered.append(model)
+
+    return ordered
 
 
-@app.post("/logout")
-def logout(
-    request: Request,
-    csrf: str = Form(...)
+# ============================================================
+# AUTOMATIC MODEL FALLBACK
+# ============================================================
+
+def classify_api_error(error):
+    """
+    Menentukan apakah error bersifat sementara,
+    error model, atau error konfigurasi.
+    """
+
+    message = str(error).lower()
+
+    permanent_patterns = [
+        "api key not valid",
+        "invalid api key",
+        "api_key_invalid",
+        "permission denied",
+        "unauthenticated",
+        "authentication",
+        "billing",
+        "api key expired"
+    ]
+
+    if any(x in message for x in permanent_patterns):
+        return "permanent"
+
+    temporary_patterns = [
+        "429",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "500",
+        "502",
+        "503",
+        "504",
+        "internal error",
+        "unavailable",
+        "deadline exceeded",
+        "timeout"
+    ]
+
+    if any(x in message for x in temporary_patterns):
+        return "temporary"
+
+    # Model tidak ditemukan atau tidak tersedia.
+    model_patterns = [
+        "404",
+        "not found",
+        "unsupported",
+        "not supported",
+        "invalid model"
+    ]
+
+    if any(x in message for x in model_patterns):
+        return "model"
+
+    return "unknown"
+
+
+def generate_with_fallback(
+    prompt,
+    selected_model="AUTO",
+    show_progress=True
 ):
+    """
+    AUTO:
+      Mencoba model berdasarkan prioritas.
+      Jika model gagal, mencoba model berikutnya.
 
-    verify_csrf(request, csrf)
-    request.session.clear()
+    MANUAL:
+      Menggunakan model yang dipilih pengguna saja.
+    """
 
-    return RedirectResponse("/login", status_code=303)
+    if not GEMINI_API_KEY:
+        raise RuntimeError(
+            "GEMINI_API_KEY belum dikonfigurasi."
+        )
 
+    models = discover_models()
 
-# ==========================================
-# DASHBOARD
-# ==========================================
+    if not models:
+        raise RuntimeError(
+            "Tidak ditemukan model Gemini yang mendukung "
+            "generateContent pada API key ini."
+        )
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard(
-    request: Request,
-    q: str = "",
-    db: Session = Depends(get_db)
-):
+    if selected_model == "AUTO":
+        candidates = list(models)
+        mode = "Automatic"
+    else:
+        selected_model = normalize_model_name(selected_model)
 
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
+        if selected_model not in models:
+            raise RuntimeError(
+                f"Model {selected_model} tidak tersedia "
+                "atau tidak mendukung generateContent."
+            )
 
-    token = csrf_token(request)
+        candidates = [selected_model]
+        mode = "Manual"
 
-    statement = select(Journal).order_by(
-        desc(Journal.created_at)
+    client = get_gemini_client(GEMINI_API_KEY)
+
+    failures = []
+
+    for index, model in enumerate(candidates):
+
+        if show_progress:
+            st.caption(
+                f"Mencoba model {index + 1}/{len(candidates)}: "
+                f"`{model}`"
+            )
+
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt
+            )
+
+            answer = getattr(response, "text", None)
+
+            if not answer or not answer.strip():
+                raise RuntimeError(
+                    "Model memberikan respons kosong."
+                )
+
+            return {
+                "answer": answer,
+                "model": model,
+                "mode": mode,
+                "attempts": index + 1,
+                "failures": failures
+            }
+
+        except Exception as error:
+            error_type = classify_api_error(error)
+
+            failures.append({
+                "model": model,
+                "type": error_type,
+                "message": str(error)[:500]
+            })
+
+            if error_type == "permanent":
+                raise RuntimeError(
+                    "Kesalahan autentikasi atau konfigurasi "
+                    f"Gemini: {error}"
+                )
+
+            if mode == "Manual":
+                raise RuntimeError(
+                    f"Model {model} gagal: {error}"
+                )
+
+            # AUTO: lanjut ke model berikutnya.
+            continue
+
+    details = "\n".join(
+        [
+            f"- {item['model']}: {item['message']}"
+            for item in failures
+        ]
     )
 
-    if q.strip():
-        keyword = f"%{q.strip()}%"
+    raise RuntimeError(
+        "Semua model Gemini gagal memberikan jawaban.\n\n"
+        + details
+    )
 
-        statement = statement.where(
-            or_(
-                Journal.title.ilike(keyword),
-                Journal.content.ilike(keyword),
-                Journal.tags.ilike(keyword)
+
+# ============================================================
+# MODEL SELECTOR
+# ============================================================
+
+def model_selector(key):
+    st.subheader("🤖 Mesin AI")
+
+    mode = st.radio(
+        "Cara memilih model",
+        ["Otomatis", "Manual"],
+        horizontal=True,
+        key=f"mode_{key}"
+    )
+
+    try:
+        models = discover_models()
+
+    except Exception as error:
+        st.error(str(error))
+        return None
+
+    if not models:
+        st.warning(
+            "Tidak ada model yang berhasil ditemukan."
+        )
+        return None
+
+    st.caption(
+        f"{len(models)} model mendukung generateContent."
+    )
+
+    if mode == "Otomatis":
+        st.info(
+            "Sistem akan mencoba model secara berurutan. "
+            "Jika gagal, sistem berpindah ke model berikutnya."
+        )
+        return "AUTO"
+
+    selected = st.selectbox(
+        "Pilih model Gemini",
+        models,
+        key=f"selected_{key}"
+    )
+
+    return selected
+
+
+# ============================================================
+# JOURNAL OPERATIONS
+# ============================================================
+
+def create_journal(
+    title, content, category, mood, tags, journal_date
+):
+    with db_session() as db:
+        db.add(
+            Journal(
+                title=title,
+                content=content,
+                category=category,
+                mood=mood,
+                tags=tags,
+                journal_date=journal_date
             )
         )
 
-    entries = db.scalars(statement.limit(100)).all()
 
-    count = db.scalar(
-        select(Journal.id).limit(1)
-    )
-
-    total = len(
-        db.scalars(select(Journal.id)).all()
-    )
-
-    entry_html = ""
-
-    for entry in entries:
-
-        entry_html += f"""
-        <div class="entry">
-
-            <div class="muted">
-                {escape(entry.category)}
-                · {entry.created_at.strftime('%d-%m-%Y %H:%M')}
-            </div>
-
-            <h2>{escape(entry.title)}</h2>
-
-            <div class="entry-content">
-                {escape(entry.content[:1000])}
-            </div>
-
-            <p class="tag">{escape(entry.tags)}</p>
-
-            <a class="btn"
-               href="/edit/{entry.id}">
-               Edit
-            </a>
-
-            <form method="post"
-                  action="/delete/{entry.id}"
-                  style="display:inline"
-                  onsubmit="return confirm('Hapus jurnal?')">
-
-                <input type="hidden" name="csrf"
-                       value="{token}">
-
-                <button class="btn btn-danger">
-                    Hapus
-                </button>
-
-            </form>
-
-        </div>
-        """
-
-    if not entry_html:
-        entry_html = """
-        <p class="muted">
-            Belum ada jurnal. Mulailah menulis sekarang.
-        </p>
-        """
-
-    gemini_status = (
-        "Terhubung" if os.getenv("GEMINI_API_KEY")
-        else "Belum dikonfigurasi"
-    )
-
-    content = f"""
-    <h1>Selamat Datang di DIKA JOURNAL</h1>
-
-    <p class="muted">
-        Catat perjalananmu kapan saja.
-    </p>
-
-    <div class="grid">
-
-        <div class="card">
-            <h2>{total}</h2>
-            <p>Jumlah jurnal</p>
-        </div>
-
-        <div class="card">
-            <h2>{gemini_status}</h2>
-            <p>Status Gemini AI</p>
-        </div>
-
-    </div>
-
-    <div class="card">
-
-        <h2>Tulis Jurnal Baru</h2>
-
-        <a class="btn" href="/new">
-            + Tambah Jurnal
-        </a>
-
-    </div>
-
-    <div class="card">
-
-        <h2>Analisis Gemini AI</h2>
-
-        <p class="muted">
-            Menganalisis hingga 30 catatan terbaru.
-        </p>
-
-        <form method="post" action="/analyze">
-
-            <input type="hidden" name="csrf"
-                   value="{token}">
-
-            <button class="btn">
-                Analisis Jurnal
-            </button>
-
-        </form>
-
-    </div>
-
-    <div class="card">
-
-        <h2>Tanyakan Arsip Jurnal</h2>
-
-        <form method="post" action="/ask">
-
-            <input type="hidden" name="csrf"
-                   value="{token}">
-
-            <textarea name="question"
-                placeholder="Apa yang saya kerjakan minggu ini?"
-                required></textarea>
-
-            <button class="btn">
-                Tanya Gemini
-            </button>
-
-        </form>
-
-    </div>
-
-    <div class="card">
-
-        <h2>Arsip Jurnal</h2>
-
-        <form method="get" action="/">
-            <input name="q"
-                   placeholder="Cari jurnal..."
-                   value="{escape(q)}">
-
-            <button class="btn">Cari</button>
-        </form>
-
-        {entry_html}
-
-    </div>
-    """
-
-    return layout(request, content)
-
-
-# ==========================================
-# CREATE JOURNAL
-# ==========================================
-
-@app.get("/new", response_class=HTMLResponse)
-def new_page(request: Request):
-
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
-
-    token = csrf_token(request)
-
-    content = f"""
-    <div class="card">
-
-        <h1>Tulis Jurnal</h1>
-
-        <form method="post" action="/save">
-
-            <input type="hidden" name="csrf"
-                   value="{token}">
-
-            <label>Judul</label>
-            <input name="title"
-                   placeholder="Judul jurnal">
-
-            <label>Kategori</label>
-            <input name="category"
-                   list="categories"
-                   value="Pribadi">
-
-            <datalist id="categories">
-                <option value="Pribadi">
-                <option value="Pekerjaan">
-                <option value="Sekolah">
-                <option value="BUMDes">
-                <option value="Penelitian">
-                <option value="Eksperimen">
-                <option value="Tanaman">
-                <option value="Ide">
-            </datalist>
-
-            <label>Suasana hati</label>
-            <select name="mood">
-                <option value="">Tidak dipilih</option>
-                <option>Senang</option>
-                <option>Tenang</option>
-                <option>Bersemangat</option>
-                <option>Biasa saja</option>
-                <option>Lelah</option>
-                <option>Sedih</option>
-                <option>Penasaran</option>
-            </select>
-
-            <label>Isi Jurnal</label>
-            <textarea name="content"
-                      placeholder="Tuliskan ceritamu..."
-                      required></textarea>
-
-            <label>Tag</label>
-            <input name="tags"
-                   placeholder="ide, pekerjaan, penelitian">
-
-            <button class="btn">Simpan Jurnal</button>
-
-        </form>
-
-    </div>
-    """
-
-    return layout(request, content)
-
-
-@app.post("/save")
-def save_journal(
-    request: Request,
-    title: str = Form(""),
-    category: str = Form("Pribadi"),
-    mood: str = Form(""),
-    content: str = Form(...),
-    tags: str = Form(""),
-    csrf: str = Form(...),
-    db: Session = Depends(get_db)
-):
-
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
-
-    verify_csrf(request, csrf)
-
-    if not content.strip():
-        raise HTTPException(400, "Isi jurnal kosong.")
-
-    journal = Journal(
-        title=title.strip() or "Tanpa judul",
-        category=category.strip() or "Pribadi",
-        mood=mood.strip(),
-        content=content.strip(),
-        tags=tags.strip()
-    )
-
-    db.add(journal)
-    db.commit()
-
-    return RedirectResponse("/", status_code=303)
-
-
-# ==========================================
-# EDIT JOURNAL
-# ==========================================
-
-@app.get("/edit/{entry_id}", response_class=HTMLResponse)
-def edit_page(
-    request: Request,
-    entry_id: int,
-    db: Session = Depends(get_db)
-):
-
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
-
-    journal = db.get(Journal, entry_id)
-
-    if not journal:
-        raise HTTPException(404, "Jurnal tidak ditemukan.")
-
-    token = csrf_token(request)
-
-    content = f"""
-    <div class="card">
-
-        <h1>Edit Jurnal</h1>
-
-        <form method="post" action="/update/{entry_id}">
-
-            <input type="hidden" name="csrf"
-                   value="{token}">
-
-            <label>Judul</label>
-            <input name="title"
-                   value="{escape(journal.title)}">
-
-            <label>Kategori</label>
-            <input name="category"
-                   value="{escape(journal.category)}">
-
-            <label>Suasana hati</label>
-            <input name="mood"
-                   value="{escape(journal.mood)}">
-
-            <label>Isi</label>
-            <textarea name="content"
-                      required>{escape(journal.content)}</textarea>
-
-            <label>Tag</label>
-            <input name="tags"
-                   value="{escape(journal.tags)}">
-
-            <button class="btn">Simpan Perubahan</button>
-
-        </form>
-
-    </div>
-    """
-
-    return layout(request, content)
-
-
-@app.post("/update/{entry_id}")
 def update_journal(
-    request: Request,
-    entry_id: int,
-    title: str = Form(""),
-    category: str = Form("Pribadi"),
-    mood: str = Form(""),
-    content: str = Form(...),
-    tags: str = Form(""),
-    csrf: str = Form(...),
-    db: Session = Depends(get_db)
+    journal_id, title, content, category,
+    mood, tags, journal_date
 ):
+    with db_session() as db:
+        item = db.get(Journal, journal_id)
 
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
+        if not item:
+            raise ValueError("Jurnal tidak ditemukan.")
 
-    verify_csrf(request, csrf)
-
-    journal = db.get(Journal, entry_id)
-
-    if not journal:
-        raise HTTPException(404, "Jurnal tidak ditemukan.")
-
-    journal.title = title.strip() or "Tanpa judul"
-    journal.category = category.strip()
-    journal.mood = mood.strip()
-    journal.content = content.strip()
-    journal.tags = tags.strip()
-
-    db.commit()
-
-    return RedirectResponse("/", status_code=303)
+        item.title = title
+        item.content = content
+        item.category = category
+        item.mood = mood
+        item.tags = tags
+        item.journal_date = journal_date
 
 
-# ==========================================
-# DELETE JOURNAL
-# ==========================================
+def delete_journal(journal_id):
+    with db_session() as db:
+        item = db.get(Journal, journal_id)
 
-@app.post("/delete/{entry_id}")
-def delete_journal(
-    request: Request,
-    entry_id: int,
-    csrf: str = Form(...),
-    db: Session = Depends(get_db)
-):
-
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
-
-    verify_csrf(request, csrf)
-
-    journal = db.get(Journal, entry_id)
-
-    if journal:
-        db.delete(journal)
-        db.commit()
-
-    return RedirectResponse("/", status_code=303)
+        if item:
+            db.delete(item)
 
 
-# ==========================================
-# GEMINI AI
-# ==========================================
+def get_journals(search=""):
+    with db_session() as db:
+        items = db.scalars(
+            select(Journal).order_by(
+                desc(Journal.journal_date),
+                desc(Journal.id)
+            )
+        ).all()
 
-def ask_gemini(prompt: str):
+        if search:
+            word = search.lower()
 
-    api_key = os.getenv("GEMINI_API_KEY", "")
+            items = [
+                x for x in items
+                if word in (x.title or "").lower()
+                or word in (x.content or "").lower()
+                or word in (x.category or "").lower()
+                or word in (x.tags or "").lower()
+            ]
 
-    if not api_key:
-        raise RuntimeError(
-            "GEMINI_API_KEY belum diatur di Render."
+        return items
+
+
+def get_ai_history():
+    with db_session() as db:
+        return db.scalars(
+            select(AIHistory).order_by(
+                desc(AIHistory.id)
+            ).limit(200)
+        ).all()
+
+
+def save_ai_history(question, answer, model, mode):
+    with db_session() as db:
+        db.add(
+            AIHistory(
+                question=question,
+                answer=answer,
+                model=model,
+                mode=mode
+            )
         )
 
-    from google import genai
 
-    client = genai.Client(api_key=api_key)
+# ============================================================
+# AUTHENTICATION
+# ============================================================
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=prompt
+def verify_password(password):
+    if not JOURNAL_PASSWORD:
+        return False
+
+    return hmac.compare_digest(
+        str(password),
+        str(JOURNAL_PASSWORD)
     )
 
-    return response.text or "Gemini tidak memberikan jawaban."
+
+def login_page():
+    st.markdown(
+        "<h1 style='text-align:center'>📔 DIKA JOURNAL</h1>",
+        unsafe_allow_html=True
+    )
+
+    st.markdown(
+        "<p style='text-align:center'>"
+        "Ruang pribadi untuk menyimpan perjalanan hidup."
+        "</p>",
+        unsafe_allow_html=True
+    )
+
+    _, center, _ = st.columns([1, 1.2, 1])
+
+    with center:
+        with st.form("login_form"):
+            password = st.text_input(
+                "Password",
+                type="password"
+            )
+
+            submitted = st.form_submit_button(
+                "Masuk",
+                use_container_width=True
+            )
+
+            if submitted:
+                if verify_password(password):
+                    st.session_state.authenticated = True
+                    st.rerun()
+                else:
+                    st.error("Password salah.")
 
 
-def get_journal_context(db: Session):
+# ============================================================
+# DASHBOARD
+# ============================================================
 
-    entries = db.scalars(
-        select(Journal)
-        .order_by(desc(Journal.created_at))
-        .limit(30)
-    ).all()
+def dashboard_page():
+    st.title("📊 Dashboard")
 
+    entries = get_journals()
+
+    today_count = sum(
+        1 for x in entries
+        if x.journal_date == date.today()
+    )
+
+    categories = set(
+        x.category for x in entries
+        if x.category
+    )
+
+    a, b, c = st.columns(3)
+
+    a.metric("Total Jurnal", len(entries))
+    b.metric("Hari Ini", today_count)
+    c.metric("Kategori", len(categories))
+
+    st.divider()
+    st.subheader("Jurnal Terbaru")
+
+    if not entries:
+        st.info("Belum ada jurnal.")
+        return
+
+    for item in entries[:5]:
+        with st.container(border=True):
+            st.markdown(
+                f"**{item.mood} {item.title}**"
+            )
+            st.caption(
+                f"{item.journal_date} · {item.category}"
+            )
+            st.write((item.content or "")[:300])
+
+
+# ============================================================
+# CREATE JOURNAL
+# ============================================================
+
+def new_journal_page():
+    st.title("✍️ Tulis Jurnal")
+
+    categories = [
+        "Pribadi", "Pekerjaan", "Keluarga",
+        "Pendidikan", "Bisnis", "Teknologi",
+        "Penelitian", "Kesehatan", "Perjalanan",
+        "Ide", "Lainnya"
+    ]
+
+    moods = [
+        "😊 Bahagia",
+        "😐 Biasa saja",
+        "😔 Sedih",
+        "😡 Marah",
+        "😴 Lelah",
+        "🤔 Berpikir",
+        "🔥 Semangat",
+        "❤️ Bersyukur",
+        "😰 Cemas"
+    ]
+
+    with st.form("new_journal"):
+        title = st.text_input("Judul")
+
+        journal_date = st.date_input(
+            "Tanggal",
+            value=date.today()
+        )
+
+        category = st.selectbox(
+            "Kategori",
+            categories
+        )
+
+        mood = st.selectbox(
+            "Suasana hati",
+            moods
+        )
+
+        tags = st.text_input(
+            "Tag",
+            placeholder="pekerjaan, ide, harian"
+        )
+
+        content = st.text_area(
+            "Isi jurnal",
+            height=300
+        )
+
+        submitted = st.form_submit_button(
+            "💾 Simpan Jurnal",
+            use_container_width=True
+        )
+
+        if submitted:
+            if not title.strip() or not content.strip():
+                st.error(
+                    "Judul dan isi jurnal wajib diisi."
+                )
+            else:
+                try:
+                    create_journal(
+                        title.strip(),
+                        content.strip(),
+                        category,
+                        mood,
+                        tags.strip(),
+                        journal_date
+                    )
+                    st.success("Jurnal tersimpan.")
+                    st.rerun()
+                except Exception as error:
+                    st.error(str(error))
+
+
+# ============================================================
+# ALL JOURNALS
+# ============================================================
+
+def journal_list_page():
+    st.title("📚 Semua Jurnal")
+
+    search = st.text_input(
+        "Cari jurnal",
+        placeholder="Judul, isi, kategori, atau tag..."
+    )
+
+    entries = get_journals(search)
+
+    st.caption(f"{len(entries)} jurnal ditemukan.")
+
+    categories = [
+        "Pribadi", "Pekerjaan", "Keluarga",
+        "Pendidikan", "Bisnis", "Teknologi",
+        "Penelitian", "Kesehatan", "Perjalanan",
+        "Ide", "Lainnya"
+    ]
+
+    for item in entries:
+        with st.expander(
+            f"{item.mood} {item.title} — {item.journal_date}"
+        ):
+            st.caption(
+                f"{item.category} · {item.tags or '-'}"
+            )
+
+            st.write(item.content)
+
+            with st.form(f"edit_{item.id}"):
+                title = st.text_input(
+                    "Judul",
+                    value=item.title
+                )
+
+                journal_date = st.date_input(
+                    "Tanggal",
+                    value=item.journal_date
+                )
+
+                category = st.selectbox(
+                    "Kategori",
+                    categories,
+                    index=(
+                        categories.index(item.category)
+                        if item.category in categories else 0
+                    )
+                )
+
+                mood = st.text_input(
+                    "Suasana hati",
+                    value=item.mood or ""
+                )
+
+                tags = st.text_input(
+                    "Tag",
+                    value=item.tags or ""
+                )
+
+                content = st.text_area(
+                    "Isi jurnal",
+                    value=item.content,
+                    height=200
+                )
+
+                if st.form_submit_button("Simpan perubahan"):
+                    try:
+                        update_journal(
+                            item.id, title, content,
+                            category, mood, tags, journal_date
+                        )
+                        st.success("Jurnal diperbarui.")
+                        st.rerun()
+                    except Exception as error:
+                        st.error(str(error))
+
+            if st.button(
+                "🗑️ Hapus",
+                key=f"delete_{item.id}"
+            ):
+                st.session_state.confirm_delete = item.id
+                st.rerun()
+
+            if st.session_state.get("confirm_delete") == item.id:
+                st.warning("Yakin ingin menghapus jurnal ini?")
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    if st.button(
+                        "Ya, hapus",
+                        key=f"yes_{item.id}"
+                    ):
+                        delete_journal(item.id)
+                        st.session_state.confirm_delete = None
+                        st.rerun()
+
+                with col2:
+                    if st.button(
+                        "Batal",
+                        key=f"no_{item.id}"
+                    ):
+                        st.session_state.confirm_delete = None
+                        st.rerun()
+
+
+# ============================================================
+# JOURNAL CONTEXT FOR AI
+# ============================================================
+
+def journal_context(entries):
     if not entries:
         return "Belum ada catatan jurnal."
 
     result = []
 
-    for entry in reversed(entries):
-
+    for item in entries:
         result.append(
             f"""
-            Tanggal: {entry.created_at}
-            Judul: {entry.title}
-            Kategori: {entry.category}
-            Isi: {entry.content}
-            """
+Tanggal: {item.journal_date}
+Judul: {item.title}
+Kategori: {item.category}
+Suasana hati: {item.mood}
+Tag: {item.tags}
+
+Isi:
+{item.content}
+"""
         )
 
     return "\n\n".join(result)
 
 
-@app.post("/analyze", response_class=HTMLResponse)
-def analyze(
-    request: Request,
-    csrf: str = Form(...),
-    db: Session = Depends(get_db)
-):
+def run_ai(prompt, selected_model):
+    result = generate_with_fallback(
+        prompt,
+        selected_model=selected_model
+    )
 
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
+    save_ai_history(
+        prompt[:10000],
+        result["answer"],
+        result["model"],
+        result["mode"]
+    )
 
-    verify_csrf(request, csrf)
+    return result
 
-    context = get_journal_context(db)
 
-    prompt = f"""
-    Kamu adalah asisten analisis jurnal pribadi.
+# ============================================================
+# AI ANALYSIS
+# ============================================================
 
-    Analisis catatan berikut secara objektif.
+def ai_analysis_page():
+    st.title("🧠 Analisis Jurnal AI")
 
-    Gunakan Bahasa Indonesia.
+    entries = get_journals()
 
-    Susun hasil menjadi:
-    1. Ringkasan kegiatan.
-    2. Tema yang sering muncul.
-    3. Pola dan perkembangan.
-    4. Hal yang perlu diperhatikan.
-    5. Pertanyaan refleksi.
+    if not entries:
+        st.warning("Belum ada jurnal untuk dianalisis.")
+        return
 
-    Jangan mengarang informasi.
-    Jangan membuat kesimpulan yang tidak didukung catatan.
+    selected_model = model_selector("analysis")
 
-    DATA JURNAL:
+    if not selected_model:
+        return
 
-    {context}
-    """
+    analysis_type = st.selectbox(
+        "Jenis analisis",
+        [
+            "Analisis keseluruhan",
+            "Perkembangan diri",
+            "Suasana hati",
+            "Pekerjaan dan aktivitas",
+            "Ide dan pemikiran",
+            "Kebiasaan",
+            "Masalah dan solusi",
+            "Pola kehidupan"
+        ]
+    )
 
-    try:
-        result = ask_gemini(prompt)
+    additional = st.text_area(
+        "Instruksi tambahan",
+        placeholder="Apa yang ingin diperhatikan oleh AI?"
+    )
 
-        db.add(
-            AIHistory(
-                question="Analisis jurnal terbaru",
-                answer=result
+    if st.button(
+        "🔍 Mulai Analisis",
+        type="primary",
+        use_container_width=True
+    ):
+        prompt = f"""
+Kamu adalah DIKA JOURNAL AI, asisten analisis jurnal pribadi.
+
+Analisis hanya berdasarkan data yang tersedia.
+Jangan mengarang fakta.
+Bedakan fakta, interpretasi, dan dugaan.
+Jika informasi tidak cukup, katakan dengan jujur.
+
+Jenis analisis:
+{analysis_type}
+
+Instruksi tambahan:
+{additional}
+
+CATATAN JURNAL:
+{journal_context(entries[:50])}
+
+Susun jawaban:
+
+1. Ringkasan
+2. Tema yang sering muncul
+3. Pola aktivitas dan pemikiran
+4. Perkembangan dari waktu ke waktu
+5. Hal positif
+6. Tantangan
+7. Temuan menarik
+8. Saran yang relevan
+
+Gunakan bahasa Indonesia yang alami dan jelas.
+"""
+
+        try:
+            with st.spinner(
+                "AI sedang membaca dan menganalisis jurnal..."
+            ):
+                result = run_ai(prompt, selected_model)
+
+            st.success(
+                f"Analisis berhasil menggunakan {result['model']}"
             )
-        )
 
-        db.commit()
+            if result["mode"] == "Automatic":
+                st.caption(
+                    f"Jumlah percobaan model: {result['attempts']}"
+                )
 
-        return layout(
-            request,
-            f"""
-            <div class="card">
-                <h1>Hasil Analisis Gemini</h1>
-                <div class="result">{escape(result)}</div>
-                <br>
-                <a href="/" class="btn">Kembali</a>
-            </div>
-            """,
-            "Analisis Gemini"
-        )
+            st.markdown(result["answer"])
 
-    except Exception as error:
-
-        return layout(
-            request,
-            f"""
-            <div class="card">
-                <h2>Analisis gagal</h2>
-                <p>{escape(error)}</p>
-                <a href="/" class="btn">Kembali</a>
-            </div>
-            """
-        )
+        except Exception as error:
+            st.error(str(error))
 
 
-@app.post("/ask", response_class=HTMLResponse)
-def ask_journal(
-    request: Request,
-    question: str = Form(...),
-    csrf: str = Form(...),
-    db: Session = Depends(get_db)
-):
+# ============================================================
+# AI CHAT
+# ============================================================
 
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
+def ai_chat_page():
+    st.title("💬 Tanya Jurnal")
 
-    verify_csrf(request, csrf)
+    entries = get_journals()
 
-    context = get_journal_context(db)
+    if not entries:
+        st.warning("Belum ada jurnal.")
+        return
 
-    prompt = f"""
-    Kamu adalah asisten pribadi pemilik jurnal.
+    selected_model = model_selector("chat")
 
-    Jawab pertanyaan hanya berdasarkan catatan yang tersedia.
+    if not selected_model:
+        return
 
-    Jika informasi tidak ditemukan, katakan dengan jujur.
+    question = st.text_area(
+        "Pertanyaan",
+        placeholder=(
+            "Apa perkembangan saya selama beberapa bulan terakhir?"
+        ),
+        height=120
+    )
 
-    Gunakan Bahasa Indonesia.
+    if st.button(
+        "Kirim pertanyaan",
+        type="primary",
+        use_container_width=True
+    ):
+        if not question.strip():
+            st.warning("Pertanyaan belum diisi.")
+            return
 
-    CATATAN:
+        prompt = f"""
+Kamu adalah asisten pribadi DIKA JOURNAL.
 
-    {context}
+Jawab pertanyaan berdasarkan jurnal berikut.
+Jangan mengarang fakta.
+Jika informasi tidak tersedia, katakan dengan jujur.
+Bedakan fakta dengan interpretasi.
 
-    PERTANYAAN:
+JURNAL:
+{journal_context(entries[:50])}
 
-    {question}
-    """
+PERTANYAAN:
+{question}
 
-    try:
+Jawab menggunakan bahasa Indonesia yang jelas.
+"""
 
-        answer = ask_gemini(prompt)
+        try:
+            with st.spinner("Menghubungi Gemini..."):
+                result = run_ai(prompt, selected_model)
 
-        db.add(
-            AIHistory(
-                question=question,
-                answer=answer
+            st.success(
+                f"Model yang menjawab: {result['model']}"
             )
-        )
 
-        db.commit()
+            st.markdown(result["answer"])
 
-        content = f"""
-        <div class="card">
-            <h1>Jawaban Gemini</h1>
-
-            <h3>Pertanyaan:</h3>
-            <p>{escape(question)}</p>
-
-            <hr>
-
-            <div class="result">{escape(answer)}</div>
-
-            <br>
-            <a href="/" class="btn">Kembali</a>
-        </div>
-        """
-
-        return layout(request, content, "Tanya Gemini")
-
-    except Exception as error:
-
-        return layout(
-            request,
-            f"""
-            <div class="card">
-                <h2>Terjadi kesalahan</h2>
-                <p>{escape(error)}</p>
-                <a href="/" class="btn">Kembali</a>
-            </div>
-            """
-        )
+        except Exception as error:
+            st.error(str(error))
 
 
-# ==========================================
+# ============================================================
 # AI HISTORY
-# ==========================================
+# ============================================================
 
-@app.get("/history", response_class=HTMLResponse)
-def ai_history(
-    request: Request,
-    db: Session = Depends(get_db)
-):
+def ai_history_page():
+    st.title("🗂️ Riwayat AI")
 
-    if not authenticated(request):
-        return RedirectResponse("/login", status_code=303)
+    histories = get_ai_history()
 
-    records = db.scalars(
-        select(AIHistory)
-        .order_by(desc(AIHistory.created_at))
-        .limit(100)
-    ).all()
+    if not histories:
+        st.info("Belum ada riwayat AI.")
+        return
 
-    items = ""
+    for item in histories:
+        with st.expander(
+            f"{item.model} · {item.created_at}"
+        ):
+            st.caption(
+                f"Mode: {item.mode}"
+            )
 
-    for record in records:
+            st.markdown("**Instruksi / Pertanyaan**")
+            st.write(item.question)
 
-        items += f"""
-        <div class="entry">
+            st.divider()
 
-            <div class="muted">
-                {record.created_at.strftime('%d-%m-%Y %H:%M')}
-            </div>
+            st.markdown("**Jawaban**")
+            st.markdown(item.answer)
 
-            <h3>{escape(record.question)}</h3>
 
-            <div class="result">
-                {escape(record.answer)}
-            </div>
+# ============================================================
+# MODEL LABORATORY
+# ============================================================
 
-        </div>
-        """
+def model_laboratory_page():
+    st.title("🔬 Gemini Model Laboratory")
 
-    if not items:
-        items = "<p>Belum ada riwayat AI.</p>"
+    st.write(
+        "Halaman untuk melihat model yang benar-benar "
+        "tersedia pada API key Gemini."
+    )
 
-    return layout(
-        request,
-        f"""
-        <div class="card">
-            <h1>Riwayat Gemini AI</h1>
-            {items}
-        </div>
-        """,
-        "Riwayat AI"
+    if st.button(
+        "🔄 Perbarui daftar model",
+        use_container_width=True
+    ):
+        try:
+            models = discover_models(force=True)
+            st.success(
+                f"Ditemukan {len(models)} model."
+            )
+        except Exception as error:
+            st.error(str(error))
+
+    try:
+        models = discover_models()
+
+        if not models:
+            st.warning("Tidak ada model yang ditemukan.")
+            return
+
+        st.metric(
+            "Model tersedia",
+            len(models)
+        )
+
+        df = pd.DataFrame({
+            "No": range(1, len(models) + 1),
+            "Model API": models
+        })
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.caption(
+            "Daftar ini hanya mencakup model yang API-nya "
+            "menyatakan mendukung generateContent. "
+            "Kuota dan keberhasilan pemanggilan tetap "
+            "bergantung pada akun serta status model."
+        )
+
+    except Exception as error:
+        st.error(str(error))
+
+
+# ============================================================
+# STATISTICS
+# ============================================================
+
+def statistics_page():
+    st.title("📈 Statistik Jurnal")
+
+    entries = get_journals()
+
+    if not entries:
+        st.info("Belum ada data.")
+        return
+
+    df = pd.DataFrame([
+        {
+            "Tanggal": item.journal_date,
+            "Kategori": item.category or "Lainnya",
+            "Suasana hati": item.mood or "Tidak diketahui"
+        }
+        for item in entries
+    ])
+
+    st.subheader("Kategori")
+
+    st.bar_chart(
+        df["Kategori"].value_counts()
+    )
+
+    st.subheader("Aktivitas harian")
+
+    st.line_chart(
+        df.groupby("Tanggal").size()
+    )
+
+    st.subheader("Suasana hati")
+
+    st.bar_chart(
+        df["Suasana hati"].value_counts()
     )
 
 
-# ==========================================
-# HEALTH CHECK
-# ==========================================
+# ============================================================
+# EXPORT
+# ============================================================
 
-@app.get("/health")
-def health():
-    return {
-        "status": "online",
-        "application": "DIKA JOURNAL",
-        "version": "0.1.0"
-    }
+def export_page():
+    st.title("📥 Ekspor Data")
+
+    entries = get_journals()
+
+    if not entries:
+        st.info("Belum ada jurnal.")
+        return
+
+    df = pd.DataFrame([
+        {
+            "Tanggal": str(x.journal_date),
+            "Judul": x.title,
+            "Isi": x.content,
+            "Kategori": x.category,
+            "Suasana Hati": x.mood,
+            "Tag": x.tags
+        }
+        for x in entries
+    ])
+
+    st.download_button(
+        "⬇️ Download CSV",
+        data=df.to_csv(
+            index=False
+        ).encode("utf-8-sig"),
+        file_name="dika_journal.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
+
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True
+    )
 
 
-@app.get("/manifest.json")
-def manifest():
-    return {
-        "name": "DIKA JOURNAL",
-        "short_name": "DIKA",
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#f3f6f2",
-        "theme_color": "#173d2e"
-    }
+# ============================================================
+# SETTINGS
+# ============================================================
+
+def settings_page():
+    st.title("⚙️ Pengaturan")
+
+    st.subheader("Informasi aplikasi")
+
+    st.write("Nama:", APP_NAME)
+    st.write("Versi:", APP_VERSION)
+    st.write("Framework: Streamlit")
+    st.write("Database: Neon PostgreSQL")
+    st.write("AI: Google Gemini Multi-Model")
+
+    st.divider()
+
+    st.subheader("Status konfigurasi")
+
+    st.write(
+        "Database:",
+        "Terkonfigurasi" if DATABASE_URL else "Belum diatur"
+    )
+
+    st.write(
+        "Gemini API:",
+        "Terkonfigurasi" if GEMINI_API_KEY else "Belum diatur"
+    )
+
+    st.write(
+        "Password:",
+        "Terkonfigurasi" if JOURNAL_PASSWORD else "Belum diatur"
+    )
+
+    st.divider()
+
+    st.subheader("Model Gemini")
+
+    try:
+        models = discover_models()
+
+        st.success(
+            f"{len(models)} model terdeteksi."
+        )
+
+        for model in models:
+            st.write(f"• {model}")
+
+    except Exception as error:
+        st.error(str(error))
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+
+    if not DATABASE_URL:
+        st.error("DATABASE_URL belum dikonfigurasi.")
+        st.stop()
+
+    if not JOURNAL_PASSWORD:
+        st.error("JOURNAL_PASSWORD belum dikonfigurasi.")
+        st.stop()
+
+    if not st.session_state.authenticated:
+        login_page()
+        st.stop()
+
+    try:
+        get_session_factory(DATABASE_URL)
+    except Exception as error:
+        st.error(
+            f"Koneksi database gagal: {error}"
+        )
+        st.stop()
+
+    with st.sidebar:
+        st.markdown("# 📔 DIKA JOURNAL")
+
+        st.caption(
+            f"Personal Journal System v{APP_VERSION}"
+        )
+
+        st.divider()
+
+        menu = st.radio(
+            "Navigasi",
+            [
+                "Dashboard",
+                "Tulis Jurnal",
+                "Semua Jurnal",
+                "Analisis AI",
+                "Tanya Jurnal",
+                "Riwayat AI",
+                "Model Laboratory",
+                "Statistik",
+                "Ekspor Data",
+                "Pengaturan"
+            ]
+        )
+
+        st.divider()
+
+        st.caption("Neon PostgreSQL")
+
+        st.caption(
+            "Gemini Multi-Model AI"
+        )
+
+        if st.button(
+            "Keluar",
+            use_container_width=True
+        ):
+            st.session_state.authenticated = False
+            st.rerun()
+
+    try:
+        if menu == "Dashboard":
+            dashboard_page()
+
+        elif menu == "Tulis Jurnal":
+            new_journal_page()
+
+        elif menu == "Semua Jurnal":
+            journal_list_page()
+
+        elif menu == "Analisis AI":
+            ai_analysis_page()
+
+        elif menu == "Tanya Jurnal":
+            ai_chat_page()
+
+        elif menu == "Riwayat AI":
+            ai_history_page()
+
+        elif menu == "Model Laboratory":
+            model_laboratory_page()
+
+        elif menu == "Statistik":
+            statistics_page()
+
+        elif menu == "Ekspor Data":
+            export_page()
+
+        elif menu == "Pengaturan":
+            settings_page()
+
+    except Exception as error:
+        st.error(
+            f"Terjadi kesalahan aplikasi: {error}"
+        )
+
+    st.divider()
+
+    st.caption(
+        "DIKA JOURNAL · Catatan hari ini, "
+        "jejak perjalanan hidup."
+    )
+
+
+if __name__ == "__main__":
+    main()
