@@ -256,7 +256,6 @@
 
           <div class="assistant-card">
 
-            <!-- PEMILIHAN MODEL GEMINI -->
             <div class="ai-model-panel">
               <div class="ai-model-heading">
                 <div>
@@ -403,6 +402,11 @@
         </div>
 
         <div>
+          <label for="entry-time">Jam pencatatan</label>
+          <input id="entry-time" type="time">
+        </div>
+
+        <div>
           <label for="entry-category">Kategori</label>
           <input id="entry-category" list="category-options" placeholder="Pribadi">
           <datalist id="category-options">
@@ -417,14 +421,31 @@
         <div>
           <label for="entry-mood">Suasana hati</label>
           <select id="entry-mood">
-            <option>😊</option>
-            <option>😌</option>
-            <option>🙂</option>
-            <option>😐</option>
-            <option>😔</option>
-            <option>😤</option>
-            <option>🥳</option>
-            <option>😴</option>
+            <option value="😊 Bahagia">😊 Bahagia</option>
+            <option value="😐 Biasa saja">😐 Biasa saja</option>
+            <option value="😔 Sedih">😔 Sedih</option>
+            <option value="😡 Marah">😡 Marah</option>
+            <option value="😴 Lelah">😴 Lelah</option>
+            <option value="🤔 Berpikir">🤔 Berpikir</option>
+            <option value="🔥 Semangat">🔥 Semangat</option>
+            <option value="❤️ Bersyukur">❤️ Bersyukur</option>
+            <option value="😰 Cemas">😰 Cemas</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="entry-physical">Kondisi fisik</label>
+          <select id="entry-physical">
+            <option value="">Tidak dicatat</option>
+            <option value="💪 Sehat">💪 Sehat</option>
+            <option value="😊 Bugar">😊 Bugar</option>
+            <option value="😫 Lelah">😫 Lelah</option>
+            <option value="🤕 Sakit kepala">🤕 Sakit kepala</option>
+            <option value="😵 Pusing">😵 Pusing</option>
+            <option value="🤒 Kurang sehat">🤒 Kurang sehat</option>
+            <option value="😴 Mengantuk">😴 Mengantuk</option>
+            <option value="😣 Pegal-pegal">😣 Pegal-pegal</option>
+            <option value="😰 Tidak nyaman">😰 Tidak nyaman</option>
           </select>
         </div>
 
