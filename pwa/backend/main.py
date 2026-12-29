@@ -2,25 +2,20 @@
 """
 DIKA JOURNAL PWA
 FastAPI Backend
-Version: 1.0.3
+Version: 1.1.0
 
-Menghubungkan:
-- Frontend PWA
+Features:
 - Neon PostgreSQL
 - Authentication
-- VENLA AI
 - Journal Management
-- Statistics
+- Journal Statistics
+- VENLA AI
+- AI Conversation History
 - CSV Export
-- AI History and Conversation Context
+- Excel Export with Multiple Sheets
 
 Database menggunakan tabel yang sudah ada.
 Tidak menjalankan migrasi atau create_all().
-
-Deployment:
-Vercel
-Root Directory: pwa/backend
-Framework: FastAPI
 """
 
 import csv
@@ -28,7 +23,9 @@ import io
 import logging
 import os
 
+from collections import Counter
 from datetime import date, datetime, time, timezone
+
 from typing import Optional
 
 from fastapi import (
@@ -40,6 +37,7 @@ from fastapi import (
 )
 
 from fastapi.middleware.cors import CORSMiddleware
+
 from fastapi.security import (
     HTTPBearer,
     HTTPAuthorizationCredentials
@@ -52,9 +50,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, desc, func
 from sqlalchemy.orm import Session
 
-# ============================================================
-# VERCEL IMPORT CONFIGURATION
-# ============================================================
+from openpyxl import Workbook
+from openpyxl.styles import (
+    Font,
+    PatternFill,
+    Alignment,
+    Border,
+    Side
+)
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from database import get_db, test_connection
 from models import Journal, AIHistory
@@ -74,7 +79,7 @@ import ai
 # ============================================================
 
 APP_NAME = "DIKA JOURNAL PWA"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.1.0"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -344,25 +349,10 @@ def get_ai_history_context(
     db: Session,
     limit: int = 8
 ):
-    """
-    Mengambil riwayat percakapan AI sebelumnya.
-
-    Riwayat diambil dari tabel AIHistory yang sudah ada.
-    Tidak membuat tabel baru.
-
-    Urutan:
-    - Database mengambil riwayat terbaru dahulu.
-    - Kemudian dibalik agar konteks tersusun lama ke baru.
-
-    Riwayat saat ini belum tersimpan ketika fungsi ini
-    dipanggil, sehingga tidak terjadi pengulangan jawaban.
-    """
 
     statement = (
         select(AIHistory)
-        .order_by(
-            desc(AIHistory.id)
-        )
+        .order_by(desc(AIHistory.id))
         .limit(limit)
     )
 
@@ -746,13 +736,9 @@ def get_categories(
 
     statement = (
         select(Journal.category)
-        .where(
-            Journal.category.is_not(None)
-        )
+        .where(Journal.category.is_not(None))
         .distinct()
-        .order_by(
-            Journal.category
-        )
+        .order_by(Journal.category)
     )
 
     categories = db.execute(
@@ -780,9 +766,7 @@ def get_statistics(
 
     today_total = db.scalar(
         select(func.count(Journal.id))
-        .where(
-            Journal.journal_date == date.today()
-        )
+        .where(Journal.journal_date == date.today())
     ) or 0
 
     category_rows = db.execute(
@@ -790,9 +774,7 @@ def get_statistics(
             Journal.category,
             func.count(Journal.id)
         )
-        .group_by(
-            Journal.category
-        )
+        .group_by(Journal.category)
     ).all()
 
     mood_rows = db.execute(
@@ -800,9 +782,7 @@ def get_statistics(
             Journal.mood,
             func.count(Journal.id)
         )
-        .group_by(
-            Journal.mood
-        )
+        .group_by(Journal.mood)
     ).all()
 
     daily_rows = db.execute(
@@ -810,12 +790,8 @@ def get_statistics(
             Journal.journal_date,
             func.count(Journal.id)
         )
-        .group_by(
-            Journal.journal_date
-        )
-        .order_by(
-            Journal.journal_date
-        )
+        .group_by(Journal.journal_date)
+        .order_by(Journal.journal_date)
     ).all()
 
     return {
@@ -1069,9 +1045,7 @@ def get_ai_history(
 
     statement = (
         select(AIHistory)
-        .order_by(
-            desc(AIHistory.id)
-        )
+        .order_by(desc(AIHistory.id))
         .limit(limit)
     )
 
@@ -1086,6 +1060,627 @@ def get_ai_history(
             for item in histories
         ]
     }
+
+
+# ============================================================
+# EXCEL HELPER FUNCTIONS
+# ============================================================
+
+def get_group_label(journal_date, group_by):
+
+    if journal_date is None:
+        return "Tanpa tanggal"
+
+    if group_by == "day":
+
+        return journal_date.strftime("%d-%m-%Y")
+
+    if group_by == "month":
+
+        return journal_date.strftime("%B %Y")
+
+    if group_by == "year":
+
+        return str(journal_date.year)
+
+    return journal_date.strftime("%d-%m-%Y")
+
+
+def style_header(ws, row=1):
+
+    fill = PatternFill(
+        fill_type="solid",
+        fgColor="263B36"
+    )
+
+    font = Font(
+        name="Aptos",
+        bold=True,
+        color="FFFFFF"
+    )
+
+    for cell in ws[row]:
+
+        cell.fill = fill
+        cell.font = font
+
+        cell.alignment = Alignment(
+            horizontal="center",
+            vertical="center",
+            wrap_text=True
+        )
+
+    ws.row_dimensions[row].height = 25
+
+
+def apply_column_widths(ws, widths):
+
+    for column, width in widths.items():
+
+        ws.column_dimensions[column].width = width
+
+
+def style_data_sheet(ws):
+
+    ws.freeze_panes = "A2"
+
+    if ws.max_row >= 2 and ws.max_column >= 1:
+
+        ws.auto_filter.ref = ws.dimensions
+
+    thin_gray = Side(
+        style="thin",
+        color="E5E7EB"
+    )
+
+    for row in ws.iter_rows():
+
+        for cell in row:
+
+            cell.border = Border(
+                bottom=thin_gray
+            )
+
+            cell.alignment = Alignment(
+                vertical="top",
+                wrap_text=True
+            )
+
+
+# ============================================================
+# EXCEL EXPORT
+# ============================================================
+
+@app.get("/api/export/excel")
+def export_excel(
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+
+    group_by: str = Query(
+        default="month",
+        pattern="^(day|month|year)$"
+    ),
+
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_auth)
+):
+
+    if start_date and end_date and start_date > end_date:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Tanggal awal tidak boleh melewati tanggal akhir."
+        )
+
+    try:
+
+        # ----------------------------------------------------
+        # AMBIL DATA
+        # ----------------------------------------------------
+
+        statement = select(Journal)
+
+        if start_date:
+
+            statement = statement.where(
+                Journal.journal_date >= start_date
+            )
+
+        if end_date:
+
+            statement = statement.where(
+                Journal.journal_date <= end_date
+            )
+
+        statement = statement.order_by(
+            Journal.journal_date.asc(),
+            Journal.id.asc()
+        )
+
+        entries = db.execute(
+            statement
+        ).scalars().all()
+
+        # ----------------------------------------------------
+        # PERSIAPAN WORKBOOK
+        # ----------------------------------------------------
+
+        workbook = Workbook()
+
+        summary = workbook.active
+        summary.title = "Ringkasan"
+
+        data_sheet = workbook.create_sheet(
+            "Data Jurnal"
+        )
+
+        recap = workbook.create_sheet(
+            "Rekap"
+        )
+
+        # ----------------------------------------------------
+        # WARNA DAN FORMAT
+        # ----------------------------------------------------
+
+        title_font = Font(
+            name="Aptos Display",
+            size=18,
+            bold=True,
+            color="263B36"
+        )
+
+        subtitle_font = Font(
+            name="Aptos",
+            size=10,
+            color="64748B"
+        )
+
+        label_font = Font(
+            name="Aptos",
+            bold=True,
+            color="263B36"
+        )
+
+        section_fill = PatternFill(
+            fill_type="solid",
+            fgColor="E8EFEB"
+        )
+
+        # ----------------------------------------------------
+        # SHEET 1: RINGKASAN
+        # ----------------------------------------------------
+
+        summary["A1"] = "DIKA JOURNAL"
+        summary["A1"].font = title_font
+
+        summary["A2"] = "Laporan arsip jurnal pribadi"
+        summary["A2"].font = subtitle_font
+
+        summary["A4"] = "INFORMASI EKSPOR"
+        summary["A4"].font = label_font
+        summary["A4"].fill = section_fill
+
+        summary["A5"] = "Tanggal dibuat"
+        summary["B5"] = datetime.now().strftime(
+            "%d-%m-%Y %H:%M"
+        )
+
+        summary["A6"] = "Periode awal"
+        summary["B6"] = (
+            start_date.strftime("%d-%m-%Y")
+            if start_date else "Semua tanggal"
+        )
+
+        summary["A7"] = "Periode akhir"
+        summary["B7"] = (
+            end_date.strftime("%d-%m-%Y")
+            if end_date else "Semua tanggal"
+        )
+
+        group_names = {
+            "day": "Harian",
+            "month": "Bulanan",
+            "year": "Tahunan"
+        }
+
+        summary["A8"] = "Pengelompokan"
+        summary["B8"] = group_names[group_by]
+
+        summary["A10"] = "STATISTIK JURNAL"
+        summary["A10"].font = label_font
+        summary["A10"].fill = section_fill
+
+        summary["A11"] = "Total jurnal"
+        summary["B11"] = len(entries)
+
+        summary["A12"] = "Kategori tercatat"
+        summary["B12"] = len(set(
+            item.category
+            for item in entries
+            if item.category
+        ))
+
+        summary["A13"] = "Suasana hati tercatat"
+        summary["B13"] = len(set(
+            item.mood
+            for item in entries
+            if item.mood
+        ))
+
+        summary["A14"] = "Jurnal dengan kondisi fisik"
+        summary["B14"] = sum(
+            1 for item in entries
+            if item.physical_condition
+        )
+
+        summary["A15"] = "Jurnal dengan jam"
+        summary["B15"] = sum(
+            1 for item in entries
+            if item.journal_time
+        )
+
+        # ----------------------------------------------------
+        # DISTRIBUSI SUASANA HATI
+        # ----------------------------------------------------
+
+        summary["A17"] = "DISTRIBUSI SUASANA HATI"
+        summary["A17"].font = label_font
+        summary["A17"].fill = section_fill
+
+        summary["A18"] = "Suasana hati"
+        summary["B18"] = "Jumlah"
+
+        mood_counts = Counter(
+            item.mood or "Tidak dicatat"
+            for item in entries
+        )
+
+        mood_row = 19
+
+        for mood, count in mood_counts.most_common():
+
+            summary.cell(
+                row=mood_row,
+                column=1,
+                value=mood
+            )
+
+            summary.cell(
+                row=mood_row,
+                column=2,
+                value=count
+            )
+
+            mood_row += 1
+
+        # ----------------------------------------------------
+        # DISTRIBUSI KATEGORI
+        # ----------------------------------------------------
+
+        category_start = mood_row + 2
+
+        summary.cell(
+            row=category_start,
+            column=1,
+            value="DISTRIBUSI KATEGORI"
+        )
+
+        summary.cell(
+            row=category_start,
+            column=1
+        ).font = label_font
+
+        summary.cell(
+            row=category_start,
+            column=1
+        ).fill = section_fill
+
+        summary.cell(
+            row=category_start + 1,
+            column=1,
+            value="Kategori"
+        )
+
+        summary.cell(
+            row=category_start + 1,
+            column=2,
+            value="Jumlah"
+        )
+
+        category_counts = Counter(
+            item.category or "Tidak berkategori"
+            for item in entries
+        )
+
+        category_row = category_start + 2
+
+        for category, count in category_counts.most_common():
+
+            summary.cell(
+                row=category_row,
+                column=1,
+                value=category
+            )
+
+            summary.cell(
+                row=category_row,
+                column=2,
+                value=count
+            )
+
+            category_row += 1
+
+        apply_column_widths(
+            summary,
+            {
+                "A": 34,
+                "B": 25
+            }
+        )
+
+        summary.freeze_panes = "A5"
+
+        # ----------------------------------------------------
+        # SHEET 2: DATA JURNAL
+        # ----------------------------------------------------
+
+        headers = [
+            "No.",
+            "Tanggal",
+            "Jam",
+            "Judul",
+            "Isi Jurnal",
+            "Kategori",
+            "Suasana Hati",
+            "Kondisi Fisik",
+            "Tag"
+        ]
+
+        data_sheet.append(headers)
+
+        for number, item in enumerate(entries, start=1):
+
+            data_sheet.append([
+                number,
+
+                item.journal_date
+                if item.journal_date else None,
+
+                item.journal_time.strftime("%H:%M")
+                if item.journal_time else None,
+
+                item.title or "",
+                item.content or "",
+                item.category or "",
+                item.mood or "",
+                item.physical_condition or "",
+                item.tags or ""
+            ])
+
+        style_header(data_sheet)
+
+        style_data_sheet(data_sheet)
+
+        apply_column_widths(
+            data_sheet,
+            {
+                "A": 8,
+                "B": 16,
+                "C": 12,
+                "D": 32,
+                "E": 65,
+                "F": 20,
+                "G": 22,
+                "H": 22,
+                "I": 25
+            }
+        )
+
+        for row in range(2, data_sheet.max_row + 1):
+
+            data_sheet.cell(
+                row=row,
+                column=2
+            ).number_format = "DD-MM-YYYY"
+
+        if data_sheet.max_row >= 2:
+
+            table = Table(
+                displayName="JournalData",
+                ref=f"A1:I{data_sheet.max_row}"
+            )
+
+            table_style = TableStyleInfo(
+                name="TableStyleMedium2",
+                showFirstColumn=False,
+                showLastColumn=False,
+                showRowStripes=True,
+                showColumnStripes=False
+            )
+
+            table.tableStyleInfo = table_style
+
+            data_sheet.add_table(table)
+
+        # ----------------------------------------------------
+        # SHEET 3: REKAP
+        # ----------------------------------------------------
+
+        recap_headers = [
+            "Periode",
+            "Jumlah Jurnal",
+            "Bahagia",
+            "Biasa saja",
+            "Sedih",
+            "Marah",
+            "Lelah",
+            "Berpikir",
+            "Semangat",
+            "Bersyukur",
+            "Cemas",
+            "Kondisi Fisik Tercatat"
+        ]
+
+        recap.append(recap_headers)
+
+        grouped = {}
+
+        for item in entries:
+
+            label = get_group_label(
+                item.journal_date,
+                group_by
+            )
+
+            if label not in grouped:
+
+                grouped[label] = {
+                    "total": 0,
+                    "moods": Counter(),
+                    "physical": 0
+                }
+
+            grouped[label]["total"] += 1
+
+            grouped[label]["moods"][
+                item.mood or "Tidak dicatat"
+            ] += 1
+
+            if item.physical_condition:
+
+                grouped[label]["physical"] += 1
+
+        mood_labels = [
+            "😊 Bahagia",
+            "😐 Biasa saja",
+            "😔 Sedih",
+            "😡 Marah",
+            "😴 Lelah",
+            "🤔 Berpikir",
+            "🔥 Semangat",
+            "❤️ Bersyukur",
+            "😰 Cemas"
+        ]
+
+        for label, values in grouped.items():
+
+            row = [
+                label,
+                values["total"]
+            ]
+
+            for mood in mood_labels:
+
+                row.append(
+                    values["moods"].get(mood, 0)
+                )
+
+            row.append(
+                values["physical"]
+            )
+
+            recap.append(row)
+
+        style_header(recap)
+
+        style_data_sheet(recap)
+
+        recap.freeze_panes = "A2"
+
+        recap_widths = {
+            "A": 22,
+            "B": 17,
+            "L": 25
+        }
+
+        for column in range(3, 12):
+
+            recap_widths[
+                get_column_letter(column)
+            ] = 17
+
+        apply_column_widths(
+            recap,
+            recap_widths
+        )
+
+        if recap.max_row >= 2:
+
+            table = Table(
+                displayName="JournalRecap",
+                ref=f"A1:L{recap.max_row}"
+            )
+
+            table.tableStyleInfo = TableStyleInfo(
+                name="TableStyleMedium2",
+                showFirstColumn=False,
+                showLastColumn=False,
+                showRowStripes=True,
+                showColumnStripes=False
+            )
+
+            recap.add_table(table)
+
+        # ----------------------------------------------------
+        # FINAL FORMATTING
+        # ----------------------------------------------------
+
+        for ws in workbook.worksheets:
+
+            ws.sheet_view.showGridLines = False
+
+            for row in ws.iter_rows():
+
+                for cell in row:
+
+                    if cell.value is not None:
+
+                        cell.alignment = Alignment(
+                            vertical="top",
+                            wrap_text=True
+                        )
+
+        # ----------------------------------------------------
+        # GENERATE FILE
+        # ----------------------------------------------------
+
+        output = io.BytesIO()
+
+        workbook.save(output)
+
+        output.seek(0)
+
+        filename = (
+            f"dika_journal_"
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+        )
+
+        return StreamingResponse(
+            output,
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            headers={
+                "Content-Disposition":
+                f'attachment; filename="{filename}"'
+            }
+        )
+
+    except HTTPException:
+
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "Excel export failed"
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Gagal membuat file Excel. Silakan coba lagi."
+        )
 
 
 # ============================================================
@@ -1174,6 +1769,10 @@ def startup_event():
 
     logger.info(
         "Journal time and physical condition fields enabled."
+    )
+
+    logger.info(
+        "Excel export enabled."
     )
 
     logger.info(
