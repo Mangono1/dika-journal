@@ -98,6 +98,9 @@
           <button class="nav-item" data-view="assistant" type="button">
             <span>✳</span> Tanya jurnal
           </button>
+          <button class="nav-item" data-view="export" type="button">
+            <span>▧</span> Ekspor & Arsip
+          </button>
         </nav>
 
         <div class="sidebar-bottom">
@@ -345,6 +348,126 @@
           </div>
         </section>
 
+        <!-- HALAMAN EKSPOR DAN ARSIP -->
+        <section id="view-export" class="view">
+
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">PERSONAL DATA ARCHIVE</p>
+              <h1>Ekspor <em>& arsip.</em></h1>
+              <p class="muted">
+                Unduh dan simpan perjalanan jurnalmu dalam format
+                Excel atau CSV.
+              </p>
+            </div>
+          </div>
+
+          <article class="paper-card">
+            <p class="eyebrow">PENGATURAN EKSPOR</p>
+            <h2>Pilih data <em>jurnal.</em></h2>
+
+            <div class="form-stack">
+
+              <label for="export-period">Periode data</label>
+              <select id="export-period">
+                <option value="all">Semua data jurnal</option>
+                <option value="month">Bulan ini</option>
+                <option value="year">Tahun ini</option>
+                <option value="custom">Rentang tanggal tertentu</option>
+              </select>
+
+              <div id="export-custom-range" class="form-grid hidden">
+                <div>
+                  <label for="export-start-date">Tanggal awal</label>
+                  <input id="export-start-date" type="date">
+                </div>
+
+                <div>
+                  <label for="export-end-date">Tanggal akhir</label>
+                  <input id="export-end-date" type="date">
+                </div>
+              </div>
+
+              <label for="export-group">Pengelompokan rekap</label>
+              <select id="export-group">
+                <option value="day">Harian</option>
+                <option value="month" selected>Bulanan</option>
+                <option value="year">Tahunan</option>
+              </select>
+
+              <p class="muted small">
+                Pengelompokan diterapkan pada sheet Rekap.
+                Sheet Data Jurnal tetap berisi seluruh catatan
+                sesuai periode yang dipilih.
+              </p>
+
+            </div>
+          </article>
+
+          <article class="paper-card">
+            <p class="eyebrow">ISI FILE EXCEL</p>
+            <h2>Tiga bagian <em>arsip.</em></h2>
+
+            <div class="breakdown">
+
+              <div class="breakdown-item">
+                <strong>01 · Ringkasan</strong>
+                <p class="muted small">
+                  Jumlah jurnal, kategori, suasana hati,
+                  dan kelengkapan pencatatan.
+                </p>
+              </div>
+
+              <div class="breakdown-item">
+                <strong>02 · Data Jurnal</strong>
+                <p class="muted small">
+                  Tanggal, jam, judul, isi, kategori,
+                  suasana hati, kondisi fisik, dan tag.
+                </p>
+              </div>
+
+              <div class="breakdown-item">
+                <strong>03 · Rekap</strong>
+                <p class="muted small">
+                  Jumlah catatan dan distribusi suasana hati
+                  berdasarkan pengelompokan yang dipilih.
+                </p>
+              </div>
+
+            </div>
+          </article>
+
+          <article class="paper-card">
+            <p class="eyebrow">UNDUH ARSIP</p>
+            <h2>Simpan <em>catatanmu.</em></h2>
+
+            <div class="form-stack">
+
+              <button
+                id="export-excel-button"
+                class="primary-button"
+                type="button"
+              >
+                ↓ Unduh Excel (.xlsx)
+              </button>
+
+              <button
+                id="export-csv-button"
+                class="secondary-button"
+                type="button"
+              >
+                ↓ Unduh CSV (.csv)
+              </button>
+
+              <p id="export-status" class="muted small" role="status">
+                Pilih periode dan pengelompokan sebelum mengunduh.
+              </p>
+
+            </div>
+          </article>
+
+        </section>
+
       </section>
     </div>
 
@@ -358,6 +481,9 @@
       </button>
       <button class="nav-item" data-view="assistant" type="button">
         <span>✳</span>Tanya AI
+      </button>
+      <button class="nav-item" data-view="export" type="button">
+        <span>▧</span>Arsip
       </button>
     </nav>
   </div>
