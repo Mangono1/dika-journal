@@ -3,8 +3,8 @@
 DIKA JOURNAL PWA
 Database Models
 
-Model ini mengikuti struktur tabel Neon yang sudah ada.
-Tidak melakukan migrasi atau perubahan struktur database.
+Mengikuti struktur tabel PostgreSQL Neon.
+Tidak membuat atau mengubah tabel secara otomatis.
 """
 
 from datetime import datetime, date, timezone
@@ -15,7 +15,8 @@ from sqlalchemy import (
     String,
     Text,
     Date,
-    DateTime
+    DateTime,
+    Time
 )
 
 from sqlalchemy.orm import declarative_base
@@ -64,6 +65,18 @@ class Journal(Base):
         String,
         nullable=True,
         default="😊"
+    )
+
+    # Jam pencatatan jurnal
+    journal_time = Column(
+        Time,
+        nullable=True
+    )
+
+    # Kondisi fisik saat menulis jurnal
+    physical_condition = Column(
+        String(100),
+        nullable=True
     )
 
     tags = Column(
