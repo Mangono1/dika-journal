@@ -10,6 +10,8 @@ Capabilities:
 - Personal journal analysis
 - Journal question answering
 - Conversation history context
+- Mood and physical condition analysis
+- Journal time analysis
 - Hybrid companion and cognitive analyst personality
 - Dynamic Gemini model discovery
 - Automatic model selection
@@ -23,7 +25,7 @@ import os
 import time
 import threading
 
-from datetime import date, datetime
+from datetime import date, datetime, time as time_type
 
 from google import genai
 
@@ -467,6 +469,19 @@ def generate_with_fallback(
 def journal_context(entries):
     """
     Mengubah daftar jurnal menjadi konteks untuk VENLA.
+
+    Informasi yang diberikan:
+    - Tanggal
+    - Jam pencatatan
+    - Judul
+    - Kategori
+    - Suasana hati
+    - Kondisi fisik
+    - Tag
+    - Isi jurnal
+
+    Data lama yang belum memiliki jam atau kondisi fisik
+    tetap dapat diproses.
     """
 
     if not entries:
@@ -488,11 +503,36 @@ def journal_context(entries):
 
             journal_date = journal_date.isoformat()
 
+        journal_time = item.get(
+            "journal_time"
+        )
+
+        if isinstance(journal_time, time_type):
+
+            journal_time = journal_time.strftime(
+                "%H:%M"
+            )
+
+        elif journal_time:
+
+            journal_time = str(journal_time)
+
+        else:
+
+            journal_time = "Tidak dicatat"
+
+        physical_condition = (
+            item.get("physical_condition")
+            or "Tidak dicatat"
+        )
+
         blocks.append(
             f"""Tanggal: {journal_date}
+Jam: {journal_time}
 Judul: {item.get('title') or ''}
 Kategori: {item.get('category') or ''}
 Suasana hati: {item.get('mood') or ''}
+Kondisi fisik: {physical_condition}
 Tag: {item.get('tags') or ''}
 
 Isi:
@@ -683,6 +723,20 @@ ANALISIS:
 7. Temuan menarik
 8. Saran yang relevan
 
+ANALISIS WAKTU, SUASANA HATI, DAN KONDISI FISIK:
+
+- Perhatikan waktu pencatatan jika tersedia.
+- Amati apakah suasana hati tertentu muncul
+  pada waktu atau periode tertentu.
+- Perhatikan hubungan antara kondisi fisik
+  dan suasana hati jika datanya mendukung.
+- Cari pola berulang, bukan menyimpulkan
+  hanya dari satu catatan.
+- Jangan menganggap hubungan sebagai sebab-akibat.
+- Jangan membuat diagnosis medis dari catatan jurnal.
+- Jika data jam atau kondisi fisik belum tersedia,
+  jangan mengarang atau mengasumsikannya.
+
 Jika data tidak mendukung suatu kesimpulan,
 nyatakan bahwa informasi belum cukup.
 
@@ -749,6 +803,17 @@ ATURAN KHUSUS:
 - Jika informasi tidak cukup, katakan dengan jujur.
 - Tidak perlu membahas semua jurnal pada setiap jawaban.
 - Jawab sesuai fokus pertanyaan.
+
+PENGGUNAAN DATA WAKTU DAN KONDISI FISIK:
+
+- Gunakan jam pencatatan jika pertanyaan membahas waktu.
+- Gunakan kondisi fisik jika relevan dengan pertanyaan.
+- Hubungkan kondisi fisik dan suasana hati
+  hanya jika ada catatan yang mendukung.
+- Jangan menyimpulkan penyebab medis.
+- Bedakan data yang tercatat dengan interpretasi.
+- Data yang kosong berarti tidak dicatat,
+  bukan berarti pengguna dalam kondisi sehat.
 
 KONTEKS PENGGUNA:
 
