@@ -27,6 +27,24 @@ let searchTimer = null;
 let currentView = "journal";
 let selectedAIModel = localStorage.getItem(CONFIG.MODEL_KEY) || "AUTO";
 
+
+/* =========================================================
+   MOOD OPTIONS
+   ========================================================= */
+
+const MOOD_OPTIONS = [
+    "😊 Bahagia",
+    "😐 Biasa saja",
+    "😔 Sedih",
+    "😡 Marah",
+    "😴 Lelah",
+    "🤔 Berpikir",
+    "🔥 Semangat",
+    "❤️ Bersyukur",
+    "😰 Cemas"
+];
+
+
 /* =========================================================
    API CLIENT
    ========================================================= */
@@ -44,6 +62,7 @@ function authHeaders(json = true) {
 
     return headers;
 }
+
 
 async function api(path, options = {}) {
     const headers = {
@@ -91,6 +110,7 @@ async function api(path, options = {}) {
     return data;
 }
 
+
 /* =========================================================
    NOTIFICATION
    ========================================================= */
@@ -109,6 +129,7 @@ function showToast(message) {
     }, 3000);
 }
 
+
 /* =========================================================
    CONNECTION STATUS
    ========================================================= */
@@ -122,6 +143,7 @@ function setConnection(online, message) {
         ${escapeHTML(message)}
     `;
 }
+
 
 /* =========================================================
    HTML ESCAPING
@@ -140,8 +162,9 @@ function escapeHTML(value) {
     );
 }
 
+
 /* =========================================================
-   DATE FORMAT
+   DATE AND TIME
    ========================================================= */
 
 function formatDate(
@@ -163,6 +186,7 @@ function formatDate(
     return new Intl.DateTimeFormat("id-ID", options).format(date);
 }
 
+
 function getToday() {
     const now = new Date();
     const offset = now.getTimezoneOffset() * 60000;
@@ -171,6 +195,52 @@ function getToday() {
         .toISOString()
         .slice(0, 10);
 }
+
+
+function getCurrentTime() {
+    const now = new Date();
+
+    const hours = String(
+        now.getHours()
+    ).padStart(2, "0");
+
+    const minutes = String(
+        now.getMinutes()
+    ).padStart(2, "0");
+
+    return `${hours}:${minutes}`;
+}
+
+
+/* =========================================================
+   LEGACY MOOD COMPATIBILITY
+   ========================================================= */
+
+function normalizeMood(value) {
+    if (!value) {
+        return "😊 Bahagia";
+    }
+
+    const mood = String(value).trim();
+
+    if (MOOD_OPTIONS.includes(mood)) {
+        return mood;
+    }
+
+    const legacyMap = {
+        "😊": "😊 Bahagia",
+        "😌": "😊 Bahagia",
+        "🙂": "😐 Biasa saja",
+        "😐": "😐 Biasa saja",
+        "😔": "😔 Sedih",
+        "😤": "😡 Marah",
+        "🥳": "🔥 Semangat",
+        "😴": "😴 Lelah"
+    };
+
+    return legacyMap[mood] || "😊 Bahagia";
+}
+
 
 /* =========================================================
    APPLICATION VIEW
@@ -192,12 +262,14 @@ function showWorkspace() {
     }).toUpperCase();
 }
 
+
 function showLogin() {
     $("login-view").classList.remove("hidden");
     $("workspace").classList.add("hidden");
     $("mobile-nav").classList.add("hidden");
     $("logout-button").classList.add("hidden");
 }
+
 
 /* =========================================================
    SESSION MANAGEMENT
@@ -208,6 +280,7 @@ function handleExpiredSession() {
     localStorage.removeItem(CONFIG.TOKEN_KEY);
     showLogin();
 }
+
 
 function logout(showMessage = true) {
     token = "";
@@ -222,6 +295,7 @@ function logout(showMessage = true) {
         showToast("Kamu sudah keluar dari jurnal.");
     }
 }
+
 
 /* =========================================================
    LOGIN
@@ -294,6 +368,7 @@ async function login(event) {
     }
 }
 
+
 /* =========================================================
    DASHBOARD
    ========================================================= */
@@ -317,6 +392,7 @@ async function loadDashboard() {
         failed ? "Sebagian data gagal dimuat" : "Terhubung"
     );
 }
+
 
 /* =========================================================
    JOURNAL: LOAD
@@ -356,6 +432,7 @@ async function loadJournals() {
     }
 }
 
+
 /* =========================================================
    JOURNAL: RENDER
    ========================================================= */
@@ -392,11 +469,20 @@ function renderJournals() {
         const content = item.content || "";
         const excerpt = content.slice(0, 280);
 
+        const journalTime = item.journal_time
+            ? String(item.journal_time).slice(0, 5)
+            : "";
+
         return `
             <article class="journal-item">
                 <div class="journal-date">
                     <strong>${escapeHTML(day)}</strong>
                     ${escapeHTML(month)}
+                    ${
+                        journalTime
+                        ? `<span class="small">${escapeHTML(journalTime)}</span>`
+                        : ""
+                    }
                 </div>
 
                 <div class="journal-content">
@@ -425,6 +511,14 @@ function renderJournals() {
                         }
 
                         ${
+                            item.physical_condition
+                            ? `<span class="tag">
+                                ${escapeHTML(item.physical_condition)}
+                               </span>`
+                            : ""
+                        }
+
+                        ${
                             item.tags
                             ? `<span class="muted small">
                                 ${escapeHTML(item.tags)}
@@ -448,6 +542,7 @@ function renderJournals() {
         `${journals.length} catatan ditampilkan`;
 }
 
+
 /* =========================================================
    JOURNAL: CATEGORY
    ========================================================= */
@@ -470,6 +565,7 @@ async function loadCategories() {
 
     select.value = current;
 }
+
 
 /* =========================================================
    STATISTICS
@@ -514,6 +610,7 @@ async function loadStatistics() {
         `;
 }
 
+
 function renderBreakdown(id, rows) {
     const target = $(id);
 
@@ -549,6 +646,7 @@ function renderBreakdown(id, rows) {
     }).join("");
 }
 
+
 /* =========================================================
    JOURNAL: CREATE / EDIT FORM
    ========================================================= */
@@ -556,21 +654,48 @@ function renderBreakdown(id, rows) {
 function openEntry(item = null) {
     $("entry-form").reset();
 
+    const isEditing = Boolean(item);
+
     $("entry-id").value = item?.id || "";
     $("entry-title").value = item?.title || "";
     $("entry-content").value = item?.content || "";
-    $("entry-date").value = item?.journal_date || getToday();
-    $("entry-category").value = item?.category || "Pribadi";
-    $("entry-mood").value = item?.mood || "😊";
+
+    $("entry-date").value =
+        item?.journal_date || getToday();
+
+    $("entry-category").value =
+        item?.category || "Pribadi";
+
+    $("entry-mood").value =
+        normalizeMood(item?.mood);
+
+    $("entry-physical").value =
+        item?.physical_condition || "";
+
+    /*
+       Jurnal baru:
+       Isi jam otomatis dari waktu lokal perangkat.
+
+       Jurnal lama:
+       Gunakan jam yang tersimpan.
+       Jika belum memiliki jam, gunakan jam sekarang
+       agar dapat dilengkapi saat diedit.
+    */
+
+    $("entry-time").value =
+        item?.journal_time
+            ? String(item.journal_time).slice(0, 5)
+            : getCurrentTime();
+
     $("entry-tags").value = item?.tags || "";
 
-    $("dialog-title").innerHTML = item
+    $("dialog-title").innerHTML = isEditing
         ? 'Edit <em>catatan.</em>'
         : 'Catatan <em>baru.</em>';
 
     $("delete-entry-button").classList.toggle(
         "hidden",
-        !item
+        !isEditing
     );
 
     $("entry-error").textContent = "";
@@ -578,6 +703,7 @@ function openEntry(item = null) {
     $("entry-dialog").showModal();
     $("entry-title").focus();
 }
+
 
 /* =========================================================
    JOURNAL: SAVE
@@ -589,12 +715,24 @@ async function saveEntry(event) {
     const id = $("entry-id").value;
     const button = $("save-entry-button");
 
+    const timeValue = $("entry-time").value.trim();
+
     const payload = {
         title: $("entry-title").value.trim(),
         content: $("entry-content").value.trim(),
+
         journal_date: $("entry-date").value,
-        category: $("entry-category").value.trim() || "Pribadi",
+
+        journal_time: timeValue || null,
+
+        category:
+            $("entry-category").value.trim() || "Pribadi",
+
         mood: $("entry-mood").value,
+
+        physical_condition:
+            $("entry-physical").value || null,
+
         tags: $("entry-tags").value.trim()
     };
 
@@ -633,6 +771,7 @@ async function saveEntry(event) {
         button.textContent = "Simpan catatan";
     }
 }
+
 
 /* =========================================================
    JOURNAL: DELETE
@@ -673,6 +812,7 @@ async function deleteEntry() {
         button.disabled = false;
     }
 }
+
 
 /* =========================================================
    CSV EXPORT
@@ -719,6 +859,7 @@ async function exportCSV() {
     }
 }
 
+
 /* =========================================================
    AI: MODEL SELECTION
    ========================================================= */
@@ -727,12 +868,15 @@ function getSelectedAIModel() {
     return selectedAIModel || "AUTO";
 }
 
+
 function updateAIModelStatus(message) {
     const status = $("ai-model-status");
+
     if (status) {
         status.textContent = message;
     }
 }
+
 
 function saveAIModel(model) {
     selectedAIModel = model || "AUTO";
@@ -748,6 +892,7 @@ function saveAIModel(model) {
             : `Model aktif: ${selectedAIModel}`
     );
 }
+
 
 function populateAIModelSelect(models) {
     const select = $("ai-model-select");
@@ -779,7 +924,8 @@ function populateAIModelSelect(models) {
         </option>
     `).join("");
 
-    const savedModel = localStorage.getItem(CONFIG.MODEL_KEY) || "AUTO";
+    const savedModel =
+        localStorage.getItem(CONFIG.MODEL_KEY) || "AUTO";
 
     const isAvailable = options.some(
         option => option.value === savedModel
@@ -800,6 +946,7 @@ function populateAIModelSelect(models) {
     );
 }
 
+
 async function loadAIModels(force = false) {
     const select = $("ai-model-select");
     const refreshButton = $("refresh-ai-models");
@@ -810,7 +957,9 @@ async function loadAIModels(force = false) {
         refreshButton.disabled = true;
     }
 
-    updateAIModelStatus("Mengambil daftar model dari server Gemini...");
+    updateAIModelStatus(
+        "Mengambil daftar model dari server Gemini..."
+    );
 
     try {
         const path = force
@@ -857,6 +1006,7 @@ async function loadAIModels(force = false) {
     }
 }
 
+
 function handleAIModelChange() {
     const select = $("ai-model-select");
     if (!select) return;
@@ -869,6 +1019,7 @@ function handleAIModelChange() {
             : `Model AI diubah ke ${select.value}.`
     );
 }
+
 
 /* =========================================================
    AI: ANALYZE JOURNAL
@@ -917,6 +1068,7 @@ async function analyzeJournals() {
     }
 }
 
+
 /* =========================================================
    AI: CHAT MESSAGE
    ========================================================= */
@@ -935,6 +1087,7 @@ function addChatMessage(message, type) {
     $("chat-messages").scrollTop =
         $("chat-messages").scrollHeight;
 }
+
 
 /* =========================================================
    AI: ASK JOURNAL
@@ -984,6 +1137,7 @@ async function sendQuestion(event) {
         $("chat-messages").scrollHeight;
 }
 
+
 /* =========================================================
    AI: HISTORY
    ========================================================= */
@@ -1026,6 +1180,7 @@ async function loadHistory() {
     }).join("");
 }
 
+
 /* =========================================================
    NAVIGATION
    ========================================================= */
@@ -1065,6 +1220,7 @@ function switchView(name) {
     });
 }
 
+
 /* =========================================================
    THEME
    ========================================================= */
@@ -1092,6 +1248,7 @@ function setupTheme() {
     });
 }
 
+
 function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
@@ -1102,6 +1259,7 @@ function applyTheme(theme) {
         button.textContent = theme === "dark" ? "☾" : "☀";
     }
 }
+
 
 /* =========================================================
    SEARCH DEBOUNCE
@@ -1116,6 +1274,7 @@ function debounceSearch() {
         });
     }, 350);
 }
+
 
 /* =========================================================
    EVENT LISTENERS
@@ -1208,7 +1367,6 @@ function setupEvents() {
         sendQuestion
     );
 
-    // Pemilihan model Gemini
     if ($("ai-model-select")) {
         $("ai-model-select").addEventListener(
             "change",
@@ -1216,7 +1374,6 @@ function setupEvents() {
         );
     }
 
-    // Muat ulang daftar model dari backend
     if ($("refresh-ai-models")) {
         $("refresh-ai-models").addEventListener(
             "click",
@@ -1248,6 +1405,7 @@ function setupEvents() {
     setupTheme();
 }
 
+
 /* =========================================================
    SERVICE WORKER
    ========================================================= */
@@ -1265,6 +1423,7 @@ async function registerServiceWorker() {
         );
     }
 }
+
 
 /* =========================================================
    APPLICATION INITIALIZATION
@@ -1297,6 +1456,7 @@ async function initialize() {
         );
     }
 }
+
 
 /* =========================================================
    START APPLICATION
