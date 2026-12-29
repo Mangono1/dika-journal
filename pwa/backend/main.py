@@ -2,7 +2,7 @@
 """
 DIKA JOURNAL PWA
 FastAPI Backend
-Version: 1.0.2
+Version: 1.0.3
 
 Menghubungkan:
 - Frontend PWA
@@ -28,7 +28,7 @@ import io
 import logging
 import os
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Optional
 
 from fastapi import (
@@ -74,7 +74,7 @@ import ai
 # ============================================================
 
 APP_NAME = "DIKA JOURNAL PWA"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -185,6 +185,13 @@ class JournalCreate(BaseModel):
 
     mood: Optional[str] = "😊"
 
+    journal_time: Optional[time] = None
+
+    physical_condition: Optional[str] = Field(
+        default=None,
+        max_length=100
+    )
+
     tags: Optional[str] = ""
 
     journal_date: date = Field(
@@ -206,6 +213,13 @@ class JournalUpdate(BaseModel):
     category: Optional[str] = "Pribadi"
 
     mood: Optional[str] = "😊"
+
+    journal_time: Optional[time] = None
+
+    physical_condition: Optional[str] = Field(
+        default=None,
+        max_length=100
+    )
 
     tags: Optional[str] = ""
 
@@ -243,15 +257,28 @@ def serialize_journal(item):
         "content": item.content,
         "category": item.category,
         "mood": item.mood,
+
+        "journal_time": (
+            item.journal_time.isoformat(
+                timespec="minutes"
+            )
+            if item.journal_time else None
+        ),
+
+        "physical_condition": item.physical_condition,
+
         "tags": item.tags,
+
         "journal_date": (
             item.journal_date.isoformat()
             if item.journal_date else None
         ),
+
         "created_at": (
             item.created_at.isoformat()
             if item.created_at else None
         ),
+
         "updated_at": (
             item.updated_at.isoformat()
             if item.updated_at else None
@@ -300,6 +327,8 @@ def get_journal_context(db: Session):
             "content": item.content,
             "category": item.category,
             "mood": item.mood,
+            "journal_time": item.journal_time,
+            "physical_condition": item.physical_condition,
             "tags": item.tags,
             "journal_date": item.journal_date
         }
@@ -548,6 +577,8 @@ def create_journal(
         content=data.content.strip(),
         category=data.category,
         mood=data.mood,
+        journal_time=data.journal_time,
+        physical_condition=data.physical_condition,
         tags=data.tags,
         journal_date=data.journal_date,
         created_at=datetime.now(timezone.utc),
@@ -625,6 +656,8 @@ def update_journal(
     item.content = new_content
     item.category = data.category
     item.mood = data.mood
+    item.journal_time = data.journal_time
+    item.physical_condition = data.physical_condition
     item.tags = data.tags
     item.journal_date = data.journal_date
     item.updated_at = datetime.now(timezone.utc)
@@ -788,6 +821,7 @@ def get_statistics(
     return {
         "total_journals": total,
         "today_journals": today_total,
+
         "categories": [
             {
                 "name": name or "Lainnya",
@@ -795,6 +829,7 @@ def get_statistics(
             }
             for name, count in category_rows
         ],
+
         "moods": [
             {
                 "name": name or "Tidak diketahui",
@@ -802,6 +837,7 @@ def get_statistics(
             }
             for name, count in mood_rows
         ],
+
         "daily_activity": [
             {
                 "date": (
@@ -888,7 +924,6 @@ def analyze_journals(
             detail="Belum ada jurnal untuk dianalisis."
         )
 
-    # Ambil percakapan lama sebelum menyimpan hasil baru.
     histories = get_ai_history_context(
         db,
         limit=8
@@ -965,7 +1000,6 @@ def ask_journals(
             detail="Belum ada jurnal untuk ditanyakan."
         )
 
-    # Ambil percakapan lama sebelum menyimpan jawaban baru.
     histories = get_ai_history_context(
         db,
         limit=8
@@ -1077,10 +1111,12 @@ def export_csv(
 
     writer.writerow([
         "Tanggal",
+        "Jam",
         "Judul",
         "Isi",
         "Kategori",
         "Suasana Hati",
+        "Kondisi Fisik",
         "Tag"
     ])
 
@@ -1089,10 +1125,15 @@ def export_csv(
         writer.writerow([
             item.journal_date.isoformat()
             if item.journal_date else "",
+
+            item.journal_time.strftime("%H:%M")
+            if item.journal_time else "",
+
             item.title or "",
             item.content or "",
             item.category or "",
             item.mood or "",
+            item.physical_condition or "",
             item.tags or ""
         ])
 
@@ -1131,9 +1172,12 @@ def startup_event():
         "Conversation memory: enabled, maximum 8 records"
     )
 
-    # Tidak membuat atau mengubah tabel database.
     logger.info(
-        "Database schema will not be modified."
+        "Journal time and physical condition fields enabled."
+    )
+
+    logger.info(
+        "Database schema will not be modified automatically."
     )
 
 
